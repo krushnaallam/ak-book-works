@@ -1,0 +1,13 @@
+.DS_Store
+__pycache__/
+*.pyc
+build/
+dist/
+# things the app makes or downloads – never part of the project
+/bootstrap/
+/python/
+/env/
+/models/
+/data/
+/branding/
+/installed_app.txt
