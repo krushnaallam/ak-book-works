@@ -1,0 +1,27 @@
+# AK Book Works – the Python packages it uses. install.sh installs the exact tested versions in requirements.lock.
+gradio>=6,<7
+numpy
+onnxruntime
+huggingface_hub
+kokoro-onnx
+soundfile
+lameenc
+ebooklib
+beautifulsoup4
+pypdf
+pypdfium2
+pymupdf4llm
+ocrmac
+pillow-heif
+pywebview
+py2app
+# Telugu scanner (IndicOCR by Bodhan AI & AI4Bharat) – model files live in models/indic-ocr
+torch>=2.4
+torchvision
+transformers>=5.7
+accelerate>=1.1
+# Audiobook tags and M4B
+mutagen
+imageio-ffmpeg
+markitdown[pdf,docx,pptx,xlsx,xls]
+docling
