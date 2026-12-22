@@ -10,10 +10,16 @@ pgrep -f "$APP/Contents/MacOS" >/dev/null 2>&1 && { print "Please quit AK Book W
 print "This removes:"
 [[ -z "$APP" ]] || print "  $APP"
 print "  $ROOT   (the app's files, voices, settings and queue)"
+AGENT="$HOME/Library/LaunchAgents/com.akbookworks.autosync.plist"
+[[ -f "$AGENT" ]] && print "  $AGENT   (the auto-folder helper)"
 print "Your finished audiobooks and Markdown files are kept."
 [[ -d "$ROOT/models/huggingface" ]] || print "(A Hugging Face sign-in from an older version stays in ~/.cache/huggingface.)"
 read -q "?Remove AK Book Works? (y/n) " || { print "\nNothing was removed."; exit 0; }
 print
+if [[ -f "$AGENT" ]]; then
+  launchctl bootout "gui/$(id -u)/com.akbookworks.autosync" 2>/dev/null || true
+  rm -f "$AGENT"
+fi
 [[ -z "$APP" ]] || rm -rf "$APP"
 rm -rf "$ROOT"
 print "✓ Removed."

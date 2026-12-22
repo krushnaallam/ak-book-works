@@ -11,8 +11,9 @@
 - **🗣 14 voices:** 12 English (American and British) and 2 Telugu (female and male).
 - **✨ Book clean-up:** page numbers, running headers, contents pages, footnote numbers and links are left out of the audio.
 - **📝 PDF to Markdown:** one tidy file per chapter plus a contents file, ready for Obsidian or AI study tools. Also reads PowerPoint, Excel, CSV and more.
+- **📑 Study sections for big books:** law, medical or science books become parts › chapters › small files of about 1,500 words, each with a "where am I" line and search words such as *s.302*. Open the folder in Obsidian as a books vault, or give an AI just the section you need. A check confirms no text went missing.
 - **🔍 Scanned books:** Apple's built-in scanner reads English pages. An optional scanner reads Telugu pages, including old print.
-- **📚 Many at once, or automatic:** queue a pile of books, or drop files into a folder and let the app do the rest.
+- **📚 Many at once, or automatic:** queue a pile of books, or drop files into a folder and let the app do the rest – even while it's closed, if you switch that on.
 
 ## What you need
 
@@ -52,9 +53,11 @@ Your books, text and audio never leave your Mac. The app uses the internet only 
 |---|---|
 | Audiobooks | `Music/AK Book Works` |
 | Markdown | `Documents/AK Book Works` |
+| Study books (small sections) | `Documents/AK Book Works/Study Books` |
 | The app's own files, voices and settings | `~/Library/Application Support/AK Book Works` |
+| The auto-folder helper (only if you switch it on) | `~/Library/LaunchAgents/com.akbookworks.autosync.plist` |
 
-You can change the first two in Settings.
+You can change the first three in Settings.
 
 ## Remove it
 
