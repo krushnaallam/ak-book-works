@@ -2,7 +2,7 @@
 
 **Turn your books into audiobooks and tidy Markdown, in English and తెలుగు. Free, and everything runs on your own Mac.**
 
-![The Instant read tab reading a Telugu story](docs/screenshot.jpg)
+![The Instant read tab with a Telugu story ready to read](docs/screenshot.jpg)
 
 ## What it does
 
