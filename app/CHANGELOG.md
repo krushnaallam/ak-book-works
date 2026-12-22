@@ -1,5 +1,13 @@
 # AK Book Works – what's new
 
+## 1.7.0 – A new look
+- **New logo:** the open book now has cream pages and a gold cover, and a glowing sound wave rises from it, under the
+  AK monogram. It stays clear even at the small sizes in the Dock and Finder. If you chose your own logo in Settings,
+  it's kept.
+- **Fresher colours:** a deeper header with a faint sound-wave pattern, softer page backgrounds, warmer step numbers,
+  sleeker buttons and a richer night mode.
+- **Rounded headings** in the app window, to match the logo.
+
 ## 1.6.1 – Clearer scanned pages
 - **No more run-together words:** on some scanned books (tables of cases, contents pages) the PDF reader used to glue
   words together – *StatecannotSeekReference*. Each page is now checked against the PDF's own text, and a page that
