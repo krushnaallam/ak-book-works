@@ -250,6 +250,9 @@ def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
                                          use_ocr=False, ignore_images=True, ignore_graphics=True)
         for c in chunks:
             pages[c["metadata"]["page_number"] - 1] = c["text"]
+        respaced = _respace(doc, pages, raw, text_pages)
+    else:
+        respaced = 0
     scanned, unreadable, te_scanned, old_font, te_pages = 0, 0, 0, sum(garbled), set()
     for k, i in enumerate(scan):
         slow = " – Telugu pages take a little longer" if (lang == "te" or garbled[i]) else ""
@@ -279,7 +282,38 @@ def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
     if not re.sub(r"<!--.*?-->", "", md).strip():
         raise ValueError(f"{SCAN_MSG}. No readable text was found on any page, so nothing was saved.{_scanner_hint()}")
     return md, dict(pages=n, scan_pdf=is_scan, scanned=scanned, unreadable=unreadable, te_scanned=te_scanned,
-                    old_font=old_font, hidden_redone=bool(redo), joined=joined, lang=detect_lang(md) if md else (lang if lang != "auto" else "en"))
+                    old_font=old_font, hidden_redone=bool(redo), joined=joined, respaced=respaced, lang=detect_lang(md) if md else (lang if lang != "auto" else "en"))
+
+
+def _respace(doc, pages, raw, idx):
+    """Read again the pages whose words came out run together ("StatecannotSeekReference") or with much less text
+    than the PDF has – the layout reader does this to some scanned tables. The simpler reader keeps the spaces.
+    A page is only replaced when the new text is clearly fuller. Returns how many pages were fixed."""
+    words = lambda t: len(re.sub(r"<!--.*?-->|<br>|\|", " ", t or "").split())  # noqa: E731
+    bad = [i for i in idx if i in pages and words(raw[i]) >= 30 and words(pages[i]) < 0.6 * words(raw[i])]
+    if not bad:
+        return 0
+    try:
+        from pymupdf4llm.helpers import pymupdf_rag
+        chunks = pymupdf_rag.to_markdown(doc, pages=bad, page_chunks=True, show_progress=False, ignore_images=True,
+                                         ignore_graphics=True, table_strategy=None)
+    except Exception:
+        return 0
+    if len(chunks) != len(bad):
+        return 0
+    fixed = 0
+    for i, c in zip(bad, chunks):   # one chunk per page, in the order asked for
+        out, inside = [], False
+        for line in (c.get("text") or "").split("\n"):  # it puts spaced-out pages in a code block: take them out
+            if line.strip().startswith("```"):
+                inside = not inside
+                continue
+            out.append(line.strip() if inside else line)
+        text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+        if words(text) > 1.2 * words(pages[i]):
+            pages[i] = text
+            fixed += 1
+    return fixed
 
 
 def hidden_ocr_layer(doc, has_text, sample=15):
@@ -618,6 +652,23 @@ def book_outline(path):
     return one if len(one) >= 2 else []
 
 
+def book_parts(path):
+    """When the book's chapters sit inside parts ("Part I …" bookmarks with chapters under them): [(part, first page)]."""
+    if Path(path).suffix.lower() != ".pdf":
+        return []
+    try:
+        import pymupdf
+        toc = pymupdf.open(path).get_toc(simple=True)
+    except Exception:
+        return []
+    one = [(_tidy_title(t), p) for l, t, p in toc if l == 1 and p and p > 0 and _tidy_title(t)]
+    two = [1 for l, _, p in toc if l == 2 and p and p > 0]
+    parts = sum(bool(re.match(r"(?i)part\b", t)) for t, _ in one)
+    if parts >= 2 and parts >= 0.3 * len(one) and len(two) > len(one):
+        return [(t, p) for t, p in one if re.match(r"(?i)(part|book|volume|division)\b", t)]
+    return []
+
+
 def split_by_outline(md, outline, min_words=60):
     """Cut a Markdown book (with hidden page markers) at the pages its bookmarks point to."""
     outline = sorted(outline, key=lambda e: e[1])
@@ -650,6 +701,8 @@ def scan_note(info, short=False, as_list=False):
         parts.append(f"🔤 {info['old_font']} page(s) used an old Telugu font, so they were re-read by scanning")
     if info.get("joined"):
         parts.append(f"🔗 {info['joined']} word(s) split at the end of a line were joined back")
+    if info.get("respaced"):
+        parts.append(f"🔧 {info['respaced']} page(s) whose words ran together were read again")
     te, sc = info.get("te_scanned", 0), info.get("scanned", 0)
     if te:
         parts.append(f"📷 {te} Telugu page(s) read with the Telugu scanner")

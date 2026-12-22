@@ -16,6 +16,7 @@ from urllib.parse import parse_qs
 os.environ["GRADIO_ANALYTICS_ENABLED"] = "False"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vs_models  # noqa: E402  (first: it decides where Hugging Face files are kept)
+import autosync  # noqa: E402
 
 import gradio as gr  # noqa: E402
 
@@ -31,9 +32,28 @@ S = E.S
 SCAN_LABEL = {v: k for k, v in SCAN_MODES.items()}
 LANG_CHOICES = [("English", "en"), ("తెలుగు  Telugu", "te")]
 LANG_CHOICES_AUTO = [("Work it out for me", "auto"), ("English", "en"), ("తెలుగు  Telugu", "te")]
+LAYOUTS = [("📑 Small sections – parts › chapters › sections, about 1,500 words each (best for AI and Obsidian)", "sections"),
+           ("📚 One file per chapter + a contents file", "chapters"),
+           ("📄 One single file", "single")]
+
+
+def gdrive_books():
+    """My Drive › Obsidian Books, when Google Drive for desktop is on this Mac (nothing is made until it's used)."""
+    for d in sorted((Path.home() / "Library" / "CloudStorage").glob("GoogleDrive-*")):
+        if (d / "My Drive").is_dir():
+            return str(d / "My Drive" / "Obsidian Books")
+    return None
+
+
+def layout_view(layout):
+    """Show the settings that belong to the chosen Markdown layout."""
+    sec = layout == "sections"
+    return gr.update(visible=layout == "chapters"), gr.update(visible=sec), gr.update(visible=not sec), gr.update(visible=sec)
+
+
 QUALITY = [("Standard – small files (64 kbps)", 64), ("Good (96 kbps)", 96), ("Best – bigger files (128 kbps)", 128)]
 HEADERS = ["ID", "Book", "Type", "Done", "Status"]
-WIDTHS = ["9%", "26%", "17%", "7%", "41%"]
+WIDTHS = ["8%", "25%", "15%", "13%", "39%"]
 AUDIO_EXT = (".mp3", ".wav", ".m4b", ".m4a")
 PICK_HINT = "👆 _Tap a row in the list to choose it._"
 
@@ -116,14 +136,14 @@ def open_file(path):
         gr.Warning("Choose a file first.")
 
 
-def folder_row(label, value):
-    with gr.Row(equal_height=False, elem_classes="folderrow"):
+def folder_row(label, value, visible=True, with_row=False):
+    with gr.Row(equal_height=False, elem_classes="folderrow", visible=visible) as row:
         box = gr.Textbox(value=value, label=label, scale=5)
         pick = gr.Button("Choose…", scale=1, min_width=90)
         show = gr.Button("📂 Open", scale=1, min_width=80)
     pick.click(choose_folder, box, box)
     show.click(open_in_finder, box, None)
-    return box
+    return (box, row) if with_row else box
 
 
 def voice_controls(lang_value, stacked=False):
@@ -528,16 +548,17 @@ def make_single(text, title, author, cover, lang, en_voice, te_voice, speed, pro
 
 
 # =================================================== markdown (single)
-def convert_md(files, scan_label, out_dir, do_clean, by_chapter, max_words, progress=gr.Progress()):
+def convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=gr.Progress()):
     if not files:
         raise gr.Error("Please add at least one file first.")
     scan = SCAN_MODES[scan_label]
-    save_settings(scan_mode=scan, md_dir=out_dir, md_clean=bool(do_clean), md_by_chapter=bool(by_chapter),
-                  md_max_words=int(max_words or 0))
-    out_dir = S["md_dir"]
+    layout = layout or "chapters"
+    save_settings(scan_mode=scan, md_dir=out_dir, vault_dir=vault_dir, md_clean=bool(do_clean), md_layout=layout,
+                  md_max_words=int(max_words or 0), md_section_words=max(300, int(sec_words or 1500)))
+    out_dir = S["vault_dir"] if layout == "sections" else S["md_dir"]
     if len(files) > 1:
         for f in files:
-            E.add_job(f, "markdown", out_dir=out_dir)
+            E.add_job(f, "markdown", out_dir=out_dir, layout=layout)
         gr.Info(f"Added {len(files)} files to the Markdown list below.")
         return gr.update(), gr.update(), None, f"📚 **{len(files)} files** added to the list below. They're converted one by one."
     big = 0
@@ -548,7 +569,7 @@ def convert_md(files, scan_label, out_dir, do_clean, by_chapter, max_words, prog
         except Exception:
             big = 0
     if big > 150:  # long books are converted in the background, so the window never freezes
-        E.add_job(files[0], "markdown", out_dir=out_dir)
+        E.add_job(files[0], "markdown", out_dir=out_dir, layout=layout)
         gr.Info(f"{big} pages – added to the Markdown list below.")
         return (gr.update(), gr.update(), None, f"📚 This PDF has **{big} pages**, so it's being converted in the "
                 f"background – watch the list below. You can keep using the app meanwhile.")
@@ -559,23 +580,27 @@ def convert_md(files, scan_label, out_dir, do_clean, by_chapter, max_words, prog
     import vs_study as ST
     lang = detect_lang(md)
     d = book_details(files[0])
-    note = ""
+    note, raw = "", md
     if do_clean:
         md, rep, _ = C.clean(md, "study", S.get("clean_study"))
         note = " · " + C.summary(rep, lang)
-    from vs_readers import clean_title
+    from vs_readers import book_parts, clean_title
+    pdf = files[0] if files[0].lower().endswith(".pdf") else None
     folder, out_files, msg = ST.make_pack(md, clean_title(d["title"]), d["author"], out_dir, Path(files[0]).name,
-                                          by_chapter=bool(by_chapter), max_words=int(max_words or 0), lang=lang,
-                                          outline=book_outline(files[0]))
+                                          by_chapter=layout != "single", max_words=int(max_words or 0), lang=lang,
+                                          outline=book_outline(files[0]), layout=layout,
+                                          parts=book_parts(files[0]) if layout == "sections" else None,
+                                          section_words=S["md_section_words"], pdf=pdf, raw=raw)
     _last_folder["md"] = str(folder)
     preview = preview_md(Path(out_files[0]).read_text(encoding="utf-8"))
     if scan_note(info, short=True):
         note += " · " + scan_note(info, short=True)
-    return preview, md, [str(f) for f in out_files], msg + note
+    keep = out_files[:1] if layout == "sections" else out_files  # hundreds of small files: offer the contents file
+    return preview, md, [str(f) for f in keep], msg + note
 
 
-def convert_md_ui(files, scan_label, out_dir, do_clean, by_chapter, max_words, progress=gr.Progress()):
-    res = convert_md(files, scan_label, out_dir, do_clean, by_chapter, max_words, progress=progress)
+def convert_md_ui(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=gr.Progress()):
+    res = convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=progress)
     return (*res, gr.update(visible=True) if isinstance(res[0], str) else gr.update())
 
 
@@ -588,15 +613,19 @@ PDF_ENGINE_LABEL = {v: k for k, v in PDF_ENGINES.items()}
 def list_files():
     roots = {Path(S["audio_dir"]), Path(S["watch_out"]), Path(S["md_dir"])}
     audio, docs = [], []
+    vault = Path(S.get("vault_dir") or "")
+    if S.get("vault_dir") and vault.is_dir():  # study books: one entry per book (its contents), not every small file
+        docs += [p for p in vault.glob("*/00 - Contents.md")] + [p for p in vault.glob("00 - My books.md")]
+        roots.discard(vault)
     for r in roots:
         if r.exists():
             for p in r.rglob("*"):
                 if p.suffix.lower() in AUDIO_EXT:
                     audio.append(p)
-                elif p.suffix.lower() == ".md":
+                elif p.suffix.lower() == ".md" and not (S.get("vault_dir") and vault in p.parents):
                     docs.append(p)
     key = lambda p: p.stat().st_mtime
-    fmt = lambda p: (f"{p.parent.name} › {p.name}" if p.parent not in roots else p.name, str(p))
+    fmt = lambda p: (f"{p.parent.name} › {p.name}" if p.parent not in roots | {vault} else p.name, str(p))
     return [fmt(p) for p in sorted(audio, key=key, reverse=True)], [fmt(p) for p in sorted(docs, key=key, reverse=True)]
 
 
@@ -878,7 +907,15 @@ _PACK_FILE = re.compile(r"^(\d+)([a-z]?) - ")
 def _pack_chapters(folder):
     """A study pack's chapter files (01 - …, 02a - …) in reading order, without the contents file."""
     files = [p for p in Path(folder).glob("*.md") if _PACK_FILE.match(p.name) and int(_PACK_FILE.match(p.name)[1]) > 0]
+    if not files:  # a book saved as small sections: parts › chapters › files, all numbered in reading order
+        return sorted((p for p in Path(folder).rglob("*.md") if not p.name.startswith("00 - ")),
+                      key=lambda p: p.relative_to(folder).parts)
     return sorted(files, key=lambda p: (int(_PACK_FILE.match(p.name)[1]), _PACK_FILE.match(p.name)[2]))
+
+
+def _for_listening(md):
+    """A study file's text without its details block and its "📚 Book › Chapter" line."""
+    return re.sub(r"^> 📚 .*$", "", preview_md(md), count=1, flags=re.M)
 
 
 def fresh_book(note=""):
@@ -895,10 +932,10 @@ def md_file_to_book(path):
     try:
         if p.name.startswith("00 - Contents") and _pack_chapters(p.parent):
             files = _pack_chapters(p.parent)
-            md = "\n\n".join(preview_md(read_any(f)[0]) for f in files)
+            md = "\n\n".join(_for_listening(read_any(f)[0]) for f in files)
             name, note = p.parent.name, f"✅ **Whole book** from My files – {len(files)} chapter files"
         else:
-            md = preview_md(read_any(p)[0])
+            md = _for_listening(read_any(p)[0])
             name = re.sub(r"^\d+[a-z]?\s*[-–.]\s*", "", p.stem).strip() or p.stem
             if (p.parent / "00 - Contents.md").exists() and name.lower() != p.parent.name.lower():
                 name = f"{p.parent.name} - {name}"
@@ -1592,8 +1629,13 @@ HELP = [
      "each file starts with a small details block (book, author, chapter, pages, words), footnotes become proper "
      "notes, captions stay as one short line and page numbers stay as hidden markers. In <i>My files</i>, "
      "<b>Make audiobook</b> on a contents file reads the whole book."),
+    ("📑", "Small study sections", "For big books (law, medicine, science): on <b>PDF → Markdown</b> choose <b>Small "
+     "sections</b>. The book becomes parts › chapters › small files of about 1,500 words, each with a line saying where "
+     "it belongs and search words such as <i>s.302</i>. Open the <b>Study books</b> folder in Obsidian as a vault, or "
+     "give Claude just the file you need – far fewer tokens than the whole book."),
     ("📂", "Auto folder", "Turn it on, then copy files into the watched folder in Finder. AK Book Works makes Markdown "
-     "and/or audiobooks in the results folder by itself and moves the originals into a <i>Done</i> folder."),
+     "and/or audiobooks in the results folder by itself and moves the originals into a <i>Done</i> folder. Tick "
+     "<b>Keep working when AK Book Works is closed</b> and it carries on even when the app isn't open."),
     ("✨", "Clean-up", "Page numbers, running headers, the contents and copyright pages, the index, footnote numbers, "
      "web links, captions and scanning junk are removed for you. Open <b>Clean-up</b> on <i>One book</i> to preview "
      "what goes, untick anything you want to keep, or press <b>Undo clean-up</b>."),
@@ -1781,6 +1823,26 @@ button.upload-container:hover {background: rgba(109, 79, 216, .10) !important;}
 #footer {justify-content: center; gap: 8px; margin-top: 10px;}
 #footer button {flex: 0 1 220px !important;}
 footer {display: none !important;}
+/* ---- 1.6: quieter labels, outlined choices, softer drop zones */
+span[data-testid="block-info"] {background: transparent !important; color: var(--akb-muted) !important; box-shadow: none !important;
+  padding: 0 2px 2px !important; font-size: .84rem !important; font-weight: 650 !important; letter-spacing: .01em;}
+[data-testid="block-label"] {background: var(--akb-soft) !important; color: var(--akb-muted) !important;
+  border: 1px solid var(--akb-line) !important; box-shadow: none !important;}
+[data-testid="block-label"] svg {opacity: .7;}
+fieldset .wrap > label {background: transparent !important; border: 1px solid var(--akb-line) !important;
+  border-radius: 10px !important; box-shadow: none !important; transition: background .15s, border-color .15s;}
+fieldset .wrap > label:hover {background: var(--akb-soft) !important;}
+fieldset .wrap > label.selected {background: rgba(109, 79, 216, .13) !important; border-color: rgba(109, 79, 216, .6) !important;}
+fieldset .wrap > label.selected, fieldset .wrap > label.selected span {color: var(--body-text-color) !important;}
+.stackradio .wrap {flex-direction: column !important; gap: 6px !important;}
+.stackradio .wrap label {width: 100% !important; justify-content: flex-start !important; padding: 9px 12px !important;}
+.hint {padding: 0 4px !important;}
+.hint p {color: var(--akb-muted) !important; font-size: .88rem !important; margin: 0 !important;}
+.linkbtn {align-self: flex-start; background: transparent !important; border: 1px dashed rgba(109, 79, 216, .45) !important;
+  box-shadow: none !important; margin: 2px 4px 4px !important; width: auto !important; flex: none !important;}
+.linkbtn:hover {background: rgba(109, 79, 216, .08) !important;}
+.virtual-row, .virtual-row *, .header-cell, .header-cell * {font-family: var(--font) !important;}
+.ph h2 {font-size: 1.28rem !important;}
 """
 THEME = gr.themes.Soft(primary_hue="indigo", secondary_hue="amber", neutral_hue="slate", radius_size="lg",
                        font=[gr.themes.Font("-apple-system"), gr.themes.Font("system-ui"), gr.themes.Font("sans-serif")],
@@ -1909,8 +1971,8 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # ------------------------------------------------------- instant read
         with gr.Tab("⚡ Instant read", id="instant") as i_tab:
-            page_head("⚡ Instant read", "Paste any text – <b>తెలుగు</b> or English – and hear it straight away. "
-                      "Nothing is kept: the sound is deleted when you stop, start another reading or quit.")
+            page_head("⚡ Instant read", "Paste any text – <b>తెలుగు</b> or English – and hear it at once. "
+                      "Nothing is saved.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=380):
                     with gr.Group(elem_classes="step"):
@@ -1966,8 +2028,8 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # -------------------------------------------------------- many books
         with gr.Tab("📚 Many books", id="many"):
-            page_head("📚 Many books at once", "Each file becomes its <b>own audiobook</b>, made one after another – "
-                      "English and Telugu can be mixed. They keep going while AK Book Works is open.")
+            page_head("📚 Many books at once", "Each file becomes its <b>own audiobook</b>, one after another – "
+                      "English and Telugu can be mixed.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=420):
                     with gr.Group(elem_classes="step"):
@@ -2006,10 +2068,8 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # ---------------------------------------------------------- markdown
         with gr.Tab("📝 PDF → Markdown", id="md"):
-            page_head("📝 PDFs and documents → tidy study notes", "Keeps headings, lists and tables, reads scanned "
-                      "pages (English and Telugu), removes clutter and makes <b>one file per chapter</b> with a contents "
-                      "page – ready for AI study tools and Obsidian. <b>One file</b> shows the result here; <b>several "
-                      "files</b> are converted one by one in the list below.")
+            page_head("📝 PDFs and documents → tidy study notes", "Headings, lists, tables and scanned pages (English and "
+                      "Telugu) become clean Markdown – split into small, searchable files for AI study tools and Obsidian.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=420):
                     with gr.Group(elem_classes="step"):
@@ -2023,13 +2083,24 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                         step_head(2, "Options")
                         d_clean = gr.Checkbox(value=S.get("md_clean", True), label="✨ Clean up clutter (study style: "
                                               "footnotes kept as proper notes, page numbers kept as hidden markers)")
-                        d_chapters = gr.Checkbox(value=S.get("md_by_chapter", True),
-                                                 label="📚 One file per chapter + a contents file")
+                        d_layout = gr.Radio(LAYOUTS, value=S.get("md_layout", "chapters"), label="Split the book into",
+                                            elem_classes="stackradio")
                         d_maxwords = gr.Number(value=int(S.get("md_max_words") or 0), precision=0, minimum=0,
-                                               label="Split chapters longer than this many words (0 = never)")
+                                               label="Split chapters longer than this many words (0 = never)",
+                                               visible=S.get("md_layout") == "chapters")
+                        d_secwords = gr.Slider(500, 4000, value=int(S.get("md_section_words") or 1500), step=100,
+                                               label="Words in each small file", visible=S.get("md_layout") == "sections")
                         d_scan = gr.Radio(list(SCAN_MODES), value=SCAN_LABEL[S["scan_mode"]], label="Scanning")
             with gr.Group(elem_classes="step"):
-                d_dir = folder_row("Save Markdown files to", S["md_dir"])
+                d_dir, d_dir_row = folder_row("Save Markdown files to", S["md_dir"], visible=S.get("md_layout") != "sections",
+                                              with_row=True)
+                with gr.Column(visible=S.get("md_layout") == "sections") as d_vault_col:
+                    d_vault = folder_row("Save study books to (open this folder in Obsidian as your books vault)",
+                                         S["vault_dir"])
+                    _gd = gdrive_books()
+                    if _gd:
+                        d_gdrive = gr.Button("☁️ Use Google Drive › Obsidian Books", size="sm", elem_classes="linkbtn")
+                        d_gdrive.click(lambda: _gd, None, d_vault)
             with gr.Column(visible=False) as d_result_col:
                 with gr.Group(elem_classes="step"):
                     step_head("👀", "Result")
@@ -2048,8 +2119,9 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 step_head("📋", "Markdown list", "Several files, and very long PDFs, are converted here one by one.")
                 d_refresh, d_outs = queue_controls("markdown")
             refreshers.append((d_refresh, d_outs))
-            d_go_event = d_go.click(convert_md_ui, [d_files, d_scan, d_dir, d_clean, d_chapters, d_maxwords],
-                       [d_preview, d_raw, d_file, d_note, d_result_col])
+            d_go_event = d_go.click(convert_md_ui, [d_files, d_scan, d_dir, d_vault, d_clean, d_layout, d_maxwords,
+                                                    d_secwords], [d_preview, d_raw, d_file, d_note, d_result_col])
+            d_layout.change(layout_view, d_layout, [d_maxwords, d_secwords, d_dir_row, d_vault_col], show_progress="hidden")
             d_open.click(lambda: _last_folder.get("md") and subprocess.run(["open", _last_folder["md"]]) and None)
 
             def to_book(md, files):
@@ -2066,15 +2138,19 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # ------------------------------------------------------- auto folder
         with gr.Tab("📂 Auto folder", id="auto"):
-            page_head("📂 Auto folder – drop files in, get results out", "Turn it on, then just copy PDFs, books or "
-                      "documents into the <b>watched folder</b> in Finder. Results appear in the <b>results folder</b>, "
-                      "and the originals move into a <b>Done</b> folder inside the watched folder.")
+            page_head("📂 Auto folder – drop files in, get results out", "Copy PDFs, books or documents into the "
+                      "<b>watched folder</b>; results appear by themselves and the originals move to its <b>Done</b> folder.")
             a_state = gr.Markdown(elem_classes="notecard")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=420):
                     with gr.Group(elem_classes="step"):
                         step_head(1, "Folders")
                         a_on = gr.Checkbox(value=S["watch_on"], label="✅ Watch the folder (checks every few seconds)")
+                        a_bg = gr.Checkbox(value=S.get("bg_watch", False) and autosync.is_on(),
+                                           label="🌙 Keep working when AK Book Works is closed (a tiny helper checks "
+                                                 "the folder every 2 minutes)")
+                        a_notify = gr.Checkbox(value=S.get("notify", True),
+                                               label="🔔 Show a Mac notification when a book is ready")
                         a_in = folder_row("Watched folder (put files here)", S["watch_in"])
                         a_out = folder_row("Results folder", S["watch_out"])
                 with gr.Column(scale=2, min_width=340):
@@ -2083,6 +2159,7 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                         a_make = gr.CheckboxGroup(["Markdown (.md)", "Audiobook (MP3)"],
                                                   value=[("Markdown (.md)" if m.startswith("Markdown") else "Audiobook (MP3)")
                                                          for m in S["watch_make"]], label="What should it make?")
+                        a_style = gr.Markdown(elem_classes="hint")
                         a_lang = gr.Radio(LANG_CHOICES_AUTO, value=S["watch_lang"], label="Audiobook language")
                         a_en, a_te, a_speed = voice_controls("auto", stacked=True)
             a_save = gr.Button("💾 Save and apply", variant="primary", elem_classes="big-btn")
@@ -2095,15 +2172,28 @@ with gr.Blocks(title=B.APP_NAME) as demo:
             def watch_state():
                 if not S["watch_on"]:
                     return "⏸ **Auto folder is off.** Tick *Watch the folder* and press **Save and apply** to turn it on."
-                return f"👀 **Watching** `{S['watch_in']}` – results go to `{S['watch_out']}`."
+                where = (f"Markdown goes to your books vault `{S['vault_dir']}` as small sections; other results to "
+                         f"`{S['watch_out']}`." if S.get("md_layout") == "sections" else f"Results go to `{S['watch_out']}`.")
+                bg = " · 🌙 Keeps working when the app is closed." if S.get("bg_watch") and autosync.is_on() else ""
+                return f"👀 **Watching** `{S['watch_in']}`. {where}{bg}"
 
-            def save_watch(on, fin, fout, make, lang, en, te, speed):
+            def style_note():
+                name = dict((v, k.split(" – ")[0]) for k, v in LAYOUTS).get(S.get("md_layout"), "")
+                return f"Markdown style: **{name}** – change it on the *PDF → Markdown* screen."
+
+            def save_watch(on, bg, notify, fin, fout, make, lang, en, te, speed):
                 if Path(fin).expanduser().resolve() == Path(fout).expanduser().resolve():
                     raise gr.Error("The watched folder and the results folder must be different folders.")
                 if on and not make:
                     raise gr.Error("Choose at least one thing to make (Markdown or Audiobook).")
                 save_settings(watch_on=on, watch_in=fin, watch_out=fout, watch_make=make, watch_lang=lang,
-                              en_voice=en, te_voice=te, speed=speed)
+                              en_voice=en, te_voice=te, speed=speed, notify=bool(notify))
+                if bool(bg) != (S.get("bg_watch", False) and autosync.is_on()):
+                    ok = autosync.switch(bool(bg))
+                    save_settings(bg_watch=bool(bg) and ok)
+                    if bg and not ok:
+                        gr.Warning("The Mac didn't let the helper start. Try again, or keep the app open instead.")
+                    E.log("🌙 Helper " + ("on – the auto folder keeps working when the app is closed" if bg and ok else "off"))
                 Path(S["watch_in"]).mkdir(parents=True, exist_ok=True)
                 Path(S["watch_out"]).mkdir(parents=True, exist_ok=True)
                 E.log("⚙️ Settings saved" + (" – watching now" if on else " – auto folder is off"))
@@ -2111,8 +2201,10 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 return watch_state()
 
             a_lang.change(show_voices, a_lang, [a_en, a_te])
-            a_save.click(save_watch, [a_on, a_in, a_out, a_make, a_lang, a_en, a_te, a_speed], a_state)
+            a_save.click(save_watch, [a_on, a_bg, a_notify, a_in, a_out, a_make, a_lang, a_en, a_te, a_speed], a_state)
             demo.load(watch_state, None, a_state)
+            demo.load(style_note, None, a_style)
+            d_layout.change(lambda l: (save_settings(md_layout=l), style_note())[1], d_layout, a_style, show_progress="hidden")
 
         # ---------------------------------------------------------- my files
         with gr.Tab("🎧 My files", id="files") as f_tab:
@@ -2189,12 +2281,13 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # ---------------------------------------------------------- settings
         with gr.Tab("⚙️ Settings", id="settings"):
-            page_head("⚙️ Settings", "These are used everywhere in the app. Press <b>Save settings</b> (it stays at the "
-                      "bottom of the window) when you're done.")
+            page_head("⚙️ Settings", "Used everywhere in the app – press <b>Save settings</b> at the bottom "
+                      "when you're done.")
             with gr.Group(elem_classes="step"):
                 step_head("📁", "Where things are saved")
                 g_audio = folder_row("Audiobooks", S["audio_dir"])
                 g_md = folder_row("Markdown files", S["md_dir"])
+                g_vault = folder_row("Study books – small sections (your books vault)", S["vault_dir"])
             with gr.Group(elem_classes="step"):
                 step_head("🎧", "Audiobooks")
                 g_quality = gr.Radio(QUALITY, value=int(S["bitrate"]), label="Sound quality")
@@ -2220,9 +2313,15 @@ with gr.Blocks(title=B.APP_NAME) as demo:
             with gr.Group(elem_classes="step"):
                 step_head("📝", "Study Markdown")
                 g_md_clean = gr.Checkbox(value=S.get("md_clean", True), label="Clean up Markdown (study style)")
-                g_md_chapters = gr.Checkbox(value=S.get("md_by_chapter", True), label="One file per chapter + a contents file")
+                g_md_layout = gr.Radio(LAYOUTS, value=S.get("md_layout", "chapters"), label="Split books into",
+                                       elem_classes="stackradio")
                 g_md_max = gr.Number(value=int(S.get("md_max_words") or 0), precision=0, minimum=0,
-                                     label="Split chapters longer than this many words (0 = never)")
+                                     label="Split chapters longer than this many words (0 = never)",
+                                     visible=S.get("md_layout") == "chapters")
+                g_secwords = gr.Slider(500, 4000, value=int(S.get("md_section_words") or 1500), step=100,
+                                       label="Words in each small file", visible=S.get("md_layout") == "sections")
+                g_md_layout.change(lambda l: (gr.update(visible=l == "chapters"), gr.update(visible=l == "sections")),
+                                   g_md_layout, [g_md_max, g_secwords], show_progress="hidden")
             with gr.Group(elem_classes="step"):
                 step_head("🔍", "Reading PDFs and scans")
                 g_scan = gr.Radio(list(SCAN_MODES), value=SCAN_LABEL[S["scan_mode"]], label="Scanning")
@@ -2334,21 +2433,28 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                                "folder in <b>Settings</b>.", duration=None)
             demo.load(folder_warning)
 
-            def save_all(audio, md, q, pause, chapters, fmt, en, te, speed, scan, awake, autoclean, c_audio, c_study,
-                         md_clean, md_chapters, md_max, pdf):
-                save_settings(audio_dir=audio, md_dir=md, bitrate=int(q), pause=float(pause), chapters=chapters,
-                              audio_format=fmt, en_voice=en, te_voice=te, speed=float(speed), scan_mode=SCAN_MODES[scan],
-                              keep_awake=awake, auto_clean=autoclean, clean_audio=c_audio, clean_study=c_study,
-                              md_clean=md_clean, md_by_chapter=md_chapters, md_max_words=int(md_max or 0),
-                              pdf_engine=PDF_ENGINES.get(pdf, "standard"))
+            def save_all(audio, md, vault, q, pause, chapters, fmt, en, te, speed, scan, awake, autoclean, c_audio, c_study,
+                         md_clean, md_layout, md_max, sec_words, pdf):
+                save_settings(audio_dir=audio, md_dir=md, vault_dir=vault, bitrate=int(q), pause=float(pause),
+                              chapters=chapters, audio_format=fmt, en_voice=en, te_voice=te, speed=float(speed),
+                              scan_mode=SCAN_MODES[scan], keep_awake=awake, auto_clean=autoclean, clean_audio=c_audio,
+                              clean_study=c_study, md_clean=md_clean, md_layout=md_layout, md_max_words=int(md_max or 0),
+                              md_section_words=int(sec_words or 1500), pdf_engine=PDF_ENGINES.get(pdf, "standard"))
                 gr.Info("Settings saved.")
                 folder_warning()
-                return chapters, scan, c_audio, md_clean, md_chapters, int(md_max or 0), S["md_dir"]
+                sec = md_layout == "sections"
+                return (chapters, scan, c_audio, md_clean, md_layout,
+                        gr.update(value=int(md_max or 0), visible=md_layout == "chapters"), S["md_dir"], S["vault_dir"],
+                        gr.update(value=int(sec_words or 1500), visible=sec), gr.update(visible=not sec),
+                        gr.update(visible=sec), style_note())
 
-            g_save.click(save_all, [g_audio, g_md, g_quality, g_pause, g_chapters, g_format, g_en, g_te, g_speed, g_scan,
-                                    g_awake, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_chapters, g_md_max, g_pdf],
-                         [s_chapters, d_scan, s_clean_opts, d_clean, d_chapters, d_maxwords, d_dir])
-            d_go_event.then(lambda: S["md_dir"], None, g_md, show_progress="hidden")
+            g_save.click(save_all, [g_audio, g_md, g_vault, g_quality, g_pause, g_chapters, g_format, g_en, g_te, g_speed,
+                                    g_scan, g_awake, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_layout,
+                                    g_md_max, g_secwords, g_pdf],
+                         [s_chapters, d_scan, s_clean_opts, d_clean, d_layout, d_maxwords, d_dir, d_vault, d_secwords,
+                          d_dir_row, d_vault_col, a_style])
+            d_go_event.then(lambda: (S["md_dir"], S["vault_dir"], S["md_layout"], S["md_section_words"]), None,
+                            [g_md, g_vault, g_md_layout, g_secwords], show_progress="hidden")
 
         # -------------------------------------------------------------- help
         with gr.Tab("❓ Help", id="help"):
@@ -2360,10 +2466,12 @@ with gr.Blocks(title=B.APP_NAME) as demo:
     with gr.Row(elem_id="footer"):
         ft_audio = gr.Button("📂 Audiobooks folder", size="sm")
         ft_md = gr.Button("📂 Markdown folder", size="sm")
+        ft_vault = gr.Button("📂 Study books", size="sm")
         quit_btn = gr.Button("⏻ Quit AK Book Works", variant="stop", size="sm")
     quit_note = gr.Markdown()
     ft_audio.click(lambda: open_in_finder(S["audio_dir"]))
     ft_md.click(lambda: open_in_finder(S["md_dir"]))
+    ft_vault.click(lambda: open_in_finder(S["vault_dir"]))
     quit_btn.click(quit_app, None, quit_note)
     with gr.Accordion(f"{B.APP_NAME} · version {B.VERSION} · what's new", open=False):
         gr.Markdown((B.APP_DIR / "CHANGELOG.md").read_text(encoding="utf-8"))
@@ -2389,16 +2497,20 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 S["en_voice"], S["te_voice"], S["speed"], S["en_voice"], S["te_voice"], S["speed"],
                 S.get("audio_format", "mp3"), S.get("auto_clean", True),
                 S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("clean_study") or C.DEFAULTS["study"],
-                S.get("md_clean", True), S.get("md_by_chapter", True), int(S.get("md_max_words") or 0),
-                S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("md_clean", True), S.get("md_by_chapter", True),
-                int(S.get("md_max_words") or 0), PDF_ENGINE_LABEL.get(S.get("pdf_engine", "standard"))]
+                S.get("md_clean", True), S.get("md_layout", "chapters"), int(S.get("md_max_words") or 0),
+                S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("md_clean", True), S.get("md_layout", "chapters"),
+                int(S.get("md_max_words") or 0), PDF_ENGINE_LABEL.get(S.get("pdf_engine", "standard")),
+                S["vault_dir"], S["vault_dir"], int(S.get("md_section_words") or 1500),
+                int(S.get("md_section_words") or 1500), S.get("bg_watch", False) and autosync.is_on(),
+                S.get("notify", True)]
 
     demo.load(current_settings, None,
               [a_on, a_in, a_out, a_make, a_lang, a_en, a_te, a_speed, g_audio, g_md, g_quality, g_pause, g_chapters,
                g_en, g_te, g_speed, g_scan, g_awake, s_chapters, d_scan, d_dir,
                s_en, s_te, s_speed, m_en, m_te, m_speed,
-               g_format, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_chapters, g_md_max,
-               s_clean_opts, d_clean, d_chapters, d_maxwords, g_pdf])
+               g_format, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_layout, g_md_max,
+               s_clean_opts, d_clean, d_layout, d_maxwords, g_pdf, g_vault, d_vault, g_secwords, d_secwords, a_bg,
+               a_notify])
 
     timer = gr.Timer(3)
     all_outs = [o for _, outs in refreshers for o in outs] + [a_log, status_btn]

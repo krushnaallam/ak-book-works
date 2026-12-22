@@ -46,6 +46,11 @@ DEFAULTS = dict(
     md_by_chapter=True,          # study Markdown: one file per chapter + contents
     md_max_words=6000,           # split long chapters into parts of this many words (0 = off)
     md_clean=True,               # study-style clean-up for Markdown
+    md_layout="chapters",        # study Markdown: "sections" (parts › chapters › small files) | "chapters" | "single"
+    md_section_words=1500,       # "sections": about this many words in each small file
+    vault_dir=str(DOCS / "Study Books"),  # where "sections" books go (a folder you can open as an Obsidian vault)
+    bg_watch=False,              # keep the auto folder working while the app is closed (a small helper, see autosync.py)
+    notify=True,                 # a Mac notification when an auto-folder book is ready
 )
 SETTINGS_FILE = DATA / "settings.json"
 S = dict(DEFAULTS)
@@ -57,6 +62,8 @@ try:
         if not _saved.get("md_max_words"):
             _saved["md_max_words"] = 6000
         _saved["md_parts_v13"] = True
+    if "md_layout" not in _saved:  # coming from 1.5 or older: keep making what you made before
+        _saved["md_layout"] = "chapters" if _saved.get("md_by_chapter", True) else "single"
     S.update(_saved)
 except Exception:
     pass
@@ -77,7 +84,7 @@ def folder_ok(path):
         return False
 
 
-FOLDER_KEYS = ("audio_dir", "md_dir", "watch_in", "watch_out")
+FOLDER_KEYS = ("audio_dir", "md_dir", "watch_in", "watch_out", "vault_dir")
 
 
 def save_settings(**changes):
@@ -90,6 +97,7 @@ def save_settings(**changes):
             else:
                 del changes[key]
     S.update(changes)
+    S["md_by_chapter"] = S.get("md_layout") != "single"   # older parts of the app still read this one
     import vs_readers
     vs_readers.PDF_ENGINE["name"] = S.get("pdf_engine", "standard")
     SETTINGS_FILE.write_text(json.dumps(S, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -464,6 +472,8 @@ def _run_job(job):
         except Exception:
             pass
     if job["kind"] == "markdown":
+        layout = job.get("layout") or S.get("md_layout", "chapters")
+        raw = md
         if S.get("md_clean", True):
             job.update(status="Cleaning up…")
             md, rep, _ = C.clean(md, "study", S.get("clean_study"))
@@ -471,14 +481,23 @@ def _run_job(job):
             if removed > 0:
                 note += f" · ✨ {removed:,} words of clutter removed"
         import vs_study as ST
-        from vs_readers import book_outline
+        from vs_readers import book_outline, book_parts
         from vs_convert import tokens_note
         note += " · " + tokens_note(md)
+        job.update(status="Saving the files…")
+        pdf = job["file"] if job["file"].lower().endswith(".pdf") else None
         folder, files, _msg = ST.make_pack(md, title, author, job["out_dir"], job.get("source_name") or job["name"],
-                                          by_chapter=S.get("md_by_chapter", True),
+                                          by_chapter=layout != "single",
                                           max_words=int(S.get("md_max_words") or 0), lang=lang,
-                                          outline=book_outline(job["file"]))
-        what = f"study pack “{folder.name}” ({len(files) - 1} chapter{'s' if len(files) > 2 else ''})" if len(files) > 1 else files[0].name
+                                          outline=book_outline(job["file"]), layout=layout,
+                                          parts=book_parts(job["file"]) if layout == "sections" else None,
+                                          section_words=int(S.get("md_section_words") or 1500), pdf=pdf, raw=raw)
+        if layout == "sections":
+            what = f"study sections “{folder.name}” ({sum(not f.name.startswith('00 - ') for f in files)} small files)"
+        elif len(files) > 1:
+            what = f"study pack “{folder.name}” ({len(files) - 1} chapter{'s' if len(files) > 2 else ''})"
+        else:
+            what = files[0].name
         job.update(outputs=[str(f) for f in files], state="done", pct=100, status=f"✅ Saved {what}{note}")
         return
     if S.get("auto_clean", True) and not job.get("no_clean"):
@@ -510,7 +529,8 @@ def _worker(kind):
     while True:
         with qlock:
             job = None if paused[kind] else next(
-                (j for j in jobs if j["state"] == "waiting" and (j["kind"] == "markdown") == (kind == "markdown")), None)
+                (j for j in jobs if j["state"] == "waiting" and (j["kind"] == "markdown") == (kind == "markdown")
+                 and (j["source"] == "watch" or not HELPER)), None)
         if job is None:
             _wake.wait(3)
             _wake.clear()
@@ -518,6 +538,8 @@ def _worker(kind):
         try:
             with keep_awake():
                 _run_job(job)
+            if job["source"] == "watch" and job["state"] == "done":
+                notify("📚 Ready: " + job["name"], "Markdown saved" if job["kind"] == "markdown" else "Audiobook saved")
         except InterruptedError:
             job.update(state="cancelled", status="⏹ Stopped – anything recorded so far was kept")
         except Exception as e:
@@ -597,7 +619,9 @@ def table(kind=None, source=None):
         what = "📝 Markdown" if j["kind"] == "markdown" else f"🎧 {lang}"
         if j["kind"] == "audio" and j["state"] in ("done", "working"):
             what += f" · {(j.get('voice_used') or '').split(' –')[0]}"
-        rows.append([j["id"], f"{ICONS.get(j['state'], '')} {j['name']}", what, f"{j['pct']}%", j["status"]])
+        pct = 100 if j["state"] == "done" else int(j["pct"] or 0)
+        bar = "▰" * round(pct / 20) + "▱" * (5 - round(pct / 20))
+        rows.append([j["id"], f"{ICONS.get(j['state'], '')} {j['name']}", what, f"{bar} {pct}%", j["status"]])
     return rows
 
 
@@ -652,7 +676,9 @@ def _watcher():
                 kind = "markdown" if what.startswith("Markdown") else "audio"
                 if kind == "audio" and p.suffix.lower() not in BOOK_TYPES:
                     continue
-                add_job(p, kind, lang=S["watch_lang"], out_dir=str(outbox), source="watch")
+                sections = kind == "markdown" and S.get("md_layout") == "sections"
+                add_job(p, kind, lang=S["watch_lang"], out_dir=S["vault_dir"] if sections else str(outbox),
+                        source="watch", layout=S.get("md_layout") if kind == "markdown" else None)
                 made.append("Markdown" if kind == "markdown" else "audiobook")
             done_dir = inbox / "Done"
             done_dir.mkdir(exist_ok=True)
@@ -660,6 +686,49 @@ def _watcher():
             log(f"📥 Found **{p.name}** → making {' + '.join(made) or 'nothing (photo files only make Markdown)'}")
 
 
+def notify(title, text=""):
+    """A Mac notification (no sound), e.g. when a book from the auto folder is ready."""
+    if not S.get("notify", True) or os.environ.get("AKB_NO_NOTIFY"):
+        return
+    q = lambda t: str(t).replace("\\", "").replace('"', "'")[:180]  # noqa: E731
+    try:
+        subprocess.Popen(["osascript", "-e", f'display notification "{q(text)}" with title "AK Book Works" subtitle "{q(title)}"'],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+# Only one copy of the engine works at a time: the app, or the helper that keeps the auto folder going while the app is
+# closed (autosync.py). When the app opens, it asks the helper to step aside; a book it was making starts again here.
+HELPER = bool(os.environ.get("AKB_HELPER"))   # running as autosync.py: only auto-folder books are made
+ENGINE_LOCK = DATA / "engine.lock"
+WANTS_ENGINE = DATA / "app-wants-engine"
+_engine_lock = open(ENGINE_LOCK, "a+")
+
+
+def _take_engine():
+    import fcntl
+    if os.environ.get("AKB_HELPER"):  # autosync.py already holds the lock
+        return
+    for n in range(120):
+        try:
+            fcntl.flock(_engine_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _engine_lock.truncate(0)
+            _engine_lock.write(f"app {os.getpid()}\n")
+            _engine_lock.flush()
+            break
+        except OSError:
+            if n == 0:
+                _engine_lock.seek(0)
+                if not _engine_lock.read().startswith("helper"):
+                    break   # another copy of the app has it (as before 1.6, both carry on)
+                WANTS_ENGINE.touch()
+                print("the auto-folder helper is working – asking it to stop")
+            time.sleep(0.25)
+    WANTS_ENGINE.unlink(missing_ok=True)
+
+
+_take_engine()
 _load_queue()
 threading.Thread(target=_worker, args=("audio",), daemon=True).start()
 threading.Thread(target=_worker, args=("markdown",), daemon=True).start()

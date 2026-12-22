@@ -1,5 +1,30 @@
 # AK Book Works – what's new
 
+## 1.6.1 – Clearer scanned pages
+- **No more run-together words:** on some scanned books (tables of cases, contents pages) the PDF reader used to glue
+  words together – *StatecannotSeekReference*. Each page is now checked against the PDF's own text, and a page that
+  came out glued (or with much less text) is read again in a way that keeps the spaces. Pages that were already fine
+  are left exactly as they were. The note after converting says how many pages were fixed.
+
+## 1.6.0 – Study sections and a books vault
+- **Small study sections:** *PDF → Markdown* can now split a big book into **parts › chapters › small files** of about
+  1,500 words each (you choose the size). Made for law, medical and science books: ask Claude for just the section you
+  need and it reads a few thousand tokens instead of the whole book.
+- **Easy to find:** every file starts with a line saying the book, part, chapter and pages, links back to its chapter and
+  the book's contents, and has search words – for an Act, *Section 302* and *s.302* (or *Article 21*, *Art. 21*). Bold
+  section lines in bare Acts become real headings, so Obsidian's outline and search show them.
+- **Nothing missed:** each book's contents note checks that every word read from the PDF is in the files, and lists
+  pages that had no text (pictures or blank pages) or less text than the PDF – worth a look.
+- **A books vault:** study books go to their own folder (*Documents › AK Book Works › Study Books*, or one click for
+  *Google Drive › Obsidian Books*). Open it in Obsidian as a second vault; a *My books* note lists every book.
+- **New editions are kept:** converting the same PDF again moves the older copy into *Older versions* – nothing is deleted.
+- **Auto folder when the app is closed:** a new switch lets a tiny helper make books from the auto folder even when
+  AK Book Works isn't open. It checks every 2 minutes, steps aside the moment you open the app, and is off unless you
+  turn it on. A Mac notification says when each book is ready.
+- **A calmer look:** quieter labels, outlined choices, shorter page descriptions, progress bars in the lists, and a
+  *Study books* button at the bottom of the window.
+- *Make audiobook* on a study book's contents note reads the whole book, in order.
+
 ## 1.5.1 – First public release
 - **Free and open source:** AK Book Works is now on GitHub for everyone, with a one-step installer for Apple silicon Macs.
 - **Telugu scanner in one press:** Settings → *Hugging Face sign-in* now has a **Download the Telugu scanner** button.

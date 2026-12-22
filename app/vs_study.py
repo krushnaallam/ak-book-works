@@ -82,8 +82,12 @@ Each chapter file starts with a small header saying the book, chapter and pages,
 """
 
 
-def make_pack(md, title, author, out_dir, source="", by_chapter=True, max_words=0, lang="en", outline=None):
-    """Write the pack. Returns (folder, [files], summary_text)."""
+def make_pack(md, title, author, out_dir, source="", by_chapter=True, max_words=0, lang="en", outline=None,
+              layout="chapters", parts=None, section_words=1500, pdf=None, raw=None):
+    """Write the pack. Returns (folder, [files], summary_text). layout "sections": parts › chapters › small sections."""
+    if layout == "sections":
+        import vs_sections
+        return vs_sections.make(md, title, author, out_dir, source, lang, outline, parts, section_words, pdf, raw)
     from vs_engine import unique
     out_dir = Path(out_dir)
     title = (title or "Untitled").strip()
