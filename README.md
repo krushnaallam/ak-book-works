@@ -1,19 +1,36 @@
 # AK Book Works
 
-**Turn your books into audiobooks and tidy Markdown, in English and తెలుగు. Free, and everything runs on your own Mac.**
+**Turn any book into clean Markdown your AI can study from, and into audiobooks, in English and తెలుగు. Free, and everything runs on your own Mac.**
 
-![The Instant read tab with a Telugu story ready to read](docs/screenshot.jpg)
+![The Books to Markdown screen](docs/screenshot.jpg)
 
 ## What it does
 
-- **📖 Audiobooks:** give it a PDF, EPUB, Word file, saved web page (.html) or plain text, and it makes an audiobook with a cover and numbered chapters. Save as MP3 files or one M4B. The folders work in Smart AudioBook Player on Android.
+- **📝 Books to Markdown:** add an ebook, PDF, scan or document and get clean Markdown, chapter by chapter, ready for Obsidian or AI study tools.
+- **✨ Polished, with nothing important lost:** page numbers and repeated page headers are removed; copyright and contents pages, adverts and the index move to one *Left out* note. Tables, formulas, code and footnotes stay. A check confirms that every word of the chapters was saved.
+- **📑 Study sections for big books:** law, medical or science books become parts › chapters › small files with one topic in each (or the size you choose), each with a "where am I" line and search words such as *s.302*. Open the folder in Obsidian as a books vault, or give an AI just the section you need.
+- **🧭 A small guide in every book:** *00 - Where is what* lists each chapter and topic with the file it is in, so an AI reads one small file and opens only the part it needs. Chapters are found even in many scans and PDFs without bookmarks.
+- **🔌 Works with your AI:** connect Claude with one button, or any AI app that supports MCP. It can list your books, open one small section, search all of them, or convert a new one. [How to connect](#connect-your-ai).
+- **📖 Audiobooks:** give it any of these books, and it makes an audiobook with a cover and numbered chapters. Save as MP3 files or one M4B. The folders work in Smart AudioBook Player on Android.
 - **⚡ Instant read:** paste any text, or copy it anywhere on your Mac (a news story, a message), and hear it straight away. Good for web articles too. Telugu starts in about a second.
 - **🗣 14 voices:** 12 English (American and British) and 2 Telugu (female and male).
 - **✨ Book clean-up:** page numbers, running headers, contents pages, footnote numbers and links are left out of the audio.
-- **📝 PDF to Markdown:** one tidy file per chapter plus a contents file, ready for Obsidian or AI study tools. Also reads PowerPoint, Excel, CSV and more.
-- **📑 Study sections for big books:** law, medical or science books become parts › chapters › small files of about 1,500 words, each with a "where am I" line and search words such as *s.302*. Open the folder in Obsidian as a books vault, or give an AI just the section you need. A check confirms no text went missing.
 - **🔍 Scanned books:** Apple's built-in scanner reads English pages. An optional scanner reads Telugu pages, including old print.
-- **📚 Many at once, or automatic:** queue a pile of books, or drop files into a folder and let the app do the rest – even while it's closed, if you switch that on.
+- **📚 Many at once, or automatic:** queue a pile of books, or drop files into a folder and let the app do the rest – even while it's closed, if you switch that on. Originals move to *Done* only when everything is finished.
+- **🎨 Dark, matte and easy on the eyes:** red and bronze in dark mode, or light if you prefer. The window fits your screen and remembers its size.
+
+## Which files it reads
+
+| Kind | Types |
+|---|---|
+| Ebooks | EPUB, Kindle (.mobi, .azw, .azw3, .prc), FB2 |
+| PDF and pictures | PDF with text or scanned, JPG, PNG, HEIC, TIFF, WebP, GIF, BMP |
+| Documents | Word, RTF, OpenDocument, TXT, Markdown, reStructuredText, Org |
+| Slides and sheets | PowerPoint, Excel, CSV, OpenDocument, Jupyter notebooks |
+| Web pages | HTML, XHTML, and pages saved from Safari (.webarchive) or Chrome (.mht) |
+| Other | Comics (.cbz, .cbr, .cb7), subtitles (.srt, .vtt), JSON, XML |
+
+Books locked by a shop (DRM) can't be read, and the app doesn't unlock them. Kindle's newest format (.kfx) isn't supported.
 
 ## What you need
 
@@ -37,6 +54,12 @@ It doesn't ask for your password, and it keeps everything it downloads in its ow
 
 **To upgrade,** quit the app and run the same line again. Your settings and books stay as they are.
 
+## Connect your AI
+
+In the app, open **Books → Markdown**, press **Connect Claude**, then quit Claude and open it again. Now you can ask things like *"List my converted books"*, *"Explain section 3.2 of my evidence book"* or *"Where do my books talk about burden of proof?"*
+
+For another AI app that supports MCP, open **Connect another AI app** on the same screen and copy the settings into it. The connection runs only on your Mac and works when AK Book Works is closed. What your AI reads through it is sent to that AI, like anything you type into it.
+
 ## Telugu scanner (optional)
 
 You only need this for *scanned* Telugu books or photos of Telugu pages. Telugu voices and ordinary Telugu text work without it.
@@ -45,7 +68,7 @@ The scanner, IndicOCR, is free, but its makers ask each person to accept their t
 
 ## Privacy
 
-Your books, text and audio never leave your Mac. The app uses the internet only to download what it needs: the voices, the Telugu scanner if you want it, and about 500 MB of extra files if you choose the *Docling* PDF reader in Settings. If you sign in to Hugging Face for the scanner, it also checks that sign-in.
+The app never sends your books, text or audio anywhere. If you connect an AI, the sections you ask it about go to that AI. The app uses the internet only to download what it needs: the voices, the Telugu scanner if you want it, and about 500 MB of extra files if you choose the *Docling* PDF reader in Settings. If you sign in to Hugging Face for the scanner, it also checks that sign-in.
 
 ## Where things are kept
 
