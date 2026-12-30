@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vs_readers import ALL_TYPES, BOOK_TYPES, detect_lang, md_to_speech, read_any, split_chapters
+from vs_readers import ALL_TYPES, BOOK_TYPES, UNSUPPORTED, detect_lang, md_to_speech, read_any, split_chapters
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
@@ -46,10 +46,13 @@ DEFAULTS = dict(
     md_by_chapter=True,          # study Markdown: one file per chapter + contents
     md_max_words=6000,           # split long chapters into parts of this many words (0 = off)
     md_clean=True,               # study-style clean-up for Markdown
-    md_layout="chapters",        # study Markdown: "sections" (parts › chapters › small files) | "chapters" | "single"
-    md_section_words=1500,       # "sections": about this many words in each small file
+    md_layout="sections",        # study Markdown: "sections" (parts › chapters › small files) | "chapters" | "single"
+    md_section_auto=True,        # "sections": the app picks the size of the small files (one topic each)
+    md_section_words=1500,       # … or about this many words in each, when Auto is off
     vault_dir=str(DOCS / "Study Books"),  # where "sections" books go (a folder you can open as an Obsidian vault)
     bg_watch=False,              # keep the auto folder working while the app is closed (a small helper, see autosync.py)
+    look="auto",                 # the window's colours: "auto" = each big update brings its own (see look.py)
+    mode="dark",                 # the window: "dark", "light" or "system" (the same as the Mac)
     notify=True,                 # a Mac notification when an auto-folder book is ready
 )
 SETTINGS_FILE = DATA / "settings.json"
@@ -64,6 +67,8 @@ try:
         _saved["md_parts_v13"] = True
     if "md_layout" not in _saved:  # coming from 1.5 or older: keep making what you made before
         _saved["md_layout"] = "chapters" if _saved.get("md_by_chapter", True) else "single"
+    if "md_section_auto" not in _saved:  # coming from 1.8 or older: Auto, unless you had chosen a size yourself
+        _saved["md_section_auto"] = _saved.get("md_section_words", 1500) == 1500
     S.update(_saved)
 except Exception:
     pass
@@ -297,7 +302,7 @@ def _record(md, name, lang, voice, speed, out_dir, should_stop=lambda: False, ou
     done_chars, start = 0, time.time()
     gap = np.zeros(int(SR * float(S["pause"])), dtype=np.int16)
     outputs = [] if outputs is None else outputs
-    spoken, problem = 0, None
+    spoken, problem, missed = 0, None, []
     for n, ((title, body), path) in enumerate(zip(parts, files), 1):
         enc = lameenc.Encoder()
         enc.set_bit_rate(int(S["bitrate"]))
@@ -318,12 +323,16 @@ def _record(md, name, lang, voice, speed, out_dir, should_stop=lambda: False, ou
                     yield frac * 0.97, f"Recording… {int(frac * 100)}%{where} · about {nice_duration(left)} left"
                 else:
                     yield frac * 0.97, f"Recording…{where} working out how long this will take"
-                try:
-                    samples = synth(piece, lang, voice, speed)
-                    f.write(enc.encode((np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes()))
-                    spoken += 1
-                except Exception as e:
-                    problem = e  # skip a bit the voice can't say, keep going
+                for again in (True, False):
+                    try:
+                        samples = synth(piece, lang, voice, speed)
+                        f.write(enc.encode((np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes()))
+                        spoken += 1
+                        break
+                    except Exception as e:   # try once more, then leave this bit out, remember it and keep going
+                        problem = e
+                        if not again and re.search(r"[^\W_]", piece):
+                            missed.append((n, title, piece.strip()))
                 if para_end and len(gap):
                     f.write(enc.encode(gap.tobytes()))
                 done_chars += len(piece)
@@ -361,7 +370,12 @@ def _record(md, name, lang, voice, speed, out_dir, should_stop=lambda: False, ou
                 Path(p).unlink(missing_ok=True)
             outputs.clear()
         outputs.insert(0, str(m4b))
-    yield 1.0, f"DONE in {nice_duration((time.time() - start) / 60)}"
+    if missed:   # never skip something silently
+        note = folder / "Not read aloud.txt"
+        note.write_text("The voice couldn't say these parts, so they are not in the recording:\n\n" +
+                        "\n\n".join(f"Chapter {n} – {t}\n{x}" for n, t, x in missed) + "\n", encoding="utf-8")
+    yield 1.0, f"DONE in {nice_duration((time.time() - start) / 60)}" + (
+        f" · ⚠️ {len(missed)} sentence{'s' * (len(missed) != 1)} couldn't be read aloud (listed in “Not read aloud.txt”)" if missed else "")
 
 
 # ============================================================ keep awake
@@ -472,30 +486,21 @@ def _run_job(job):
         except Exception:
             pass
     if job["kind"] == "markdown":
-        layout = job.get("layout") or S.get("md_layout", "chapters")
-        raw = md
-        if S.get("md_clean", True):
-            job.update(status="Cleaning up…")
-            md, rep, _ = C.clean(md, "study", S.get("clean_study"))
-            removed = rep["words_before"] - rep["words_after"]
-            if removed > 0:
-                note += f" · ✨ {removed:,} words of clutter removed"
+        layout = job.get("layout") or S.get("md_layout", "sections")
         import vs_study as ST
-        from vs_readers import book_outline, book_parts
         from vs_convert import tokens_note
+        job.update(status="Tidying up and saving the files…")
+        folder, files, _msg, md, rep = ST.save_book(job["file"], md, title, author, job["out_dir"],
+                                                    job.get("source_name") or job["name"], lang, S, layout)
+        removed = rep["words_before"] - rep["words_after"] if rep else 0
+        if removed > 0:
+            note += f" · ✨ {removed:,} words of clutter removed"
         note += " · " + tokens_note(md)
-        job.update(status="Saving the files…")
-        pdf = job["file"] if job["file"].lower().endswith(".pdf") else None
-        folder, files, _msg = ST.make_pack(md, title, author, job["out_dir"], job.get("source_name") or job["name"],
-                                          by_chapter=layout != "single",
-                                          max_words=int(S.get("md_max_words") or 0), lang=lang,
-                                          outline=book_outline(job["file"]), layout=layout,
-                                          parts=book_parts(job["file"]) if layout == "sections" else None,
-                                          section_words=int(S.get("md_section_words") or 1500), pdf=pdf, raw=raw)
         if layout == "sections":
             what = f"study sections “{folder.name}” ({sum(not f.name.startswith('00 - ') for f in files)} small files)"
         elif len(files) > 1:
-            what = f"study pack “{folder.name}” ({len(files) - 1} chapter{'s' if len(files) > 2 else ''})"
+            n = sum(not f.name.startswith("00 - ") for f in files)
+            what = f"study pack “{folder.name}” ({n} chapter{'s' if n != 1 else ''})"
         else:
             what = files[0].name
         job.update(outputs=[str(f) for f in files], state="done", pct=100, status=f"✅ Saved {what}{note}")
@@ -525,6 +530,35 @@ def _run_job(job):
     job.update(state="done", pct=100, status=f"✅ Done in {took}{parts}{note}")
 
 
+def _file_away(origin):
+    """A book from the auto folder: once everything asked for is finished, its file goes to Done – or to Not converted."""
+    with qlock:   # (all of it: the list and the folder watcher may both notice that a book is finished)
+        mine = [j for j in jobs if j.get("origin") == origin]
+        if not mine or any(j["state"] in ("waiting", "working") for j in mine):
+            return
+        ok = all(j["state"] == "done" for j in mine)
+        src = Path(origin)
+        inbox = src.parent.parent if src.parent.name in ("Done", NOT_DONE) else src.parent
+        to = inbox / ("Done" if ok else NOT_DONE)
+        if not src.exists() or src.parent == to:
+            return
+        try:
+            to.mkdir(exist_ok=True)
+            new = unique(to / src.name)
+            shutil.move(str(src), new)
+        except OSError as e:
+            log(f"⚠️ Couldn't move **{src.name}**: {e}")
+            return
+        for j in mine:
+            j["origin"] = str(new)
+        save_queue()
+        log(f"✅ **{src.name}** is ready – the file is in *Done* now." if ok else
+            f"⚠️ **{src.name}** wasn't finished – the file is in *{NOT_DONE}* now. Open the list to see why, or to try again.")
+
+
+NOT_DONE = "Not converted"
+
+
 def _worker(kind):
     while True:
         with qlock:
@@ -544,8 +578,11 @@ def _worker(kind):
             job.update(state="cancelled", status="⏹ Stopped – anything recorded so far was kept")
         except Exception as e:
             msg = getattr(e, "message", None) or str(e) or e.__class__.__name__
+            msg = msg.replace(Path(job["file"]).name, job["name"] + Path(job["file"]).suffix)   # not the queue's code name
             job.update(state="failed", status=f"⚠️ Couldn't do this one: {msg[:260]}")
         save_queue()
+        if job.get("origin"):
+            _file_away(job["origin"])
 
 
 def find(jid):
@@ -574,9 +611,17 @@ def remove(jid):
     with qlock:
         j = find(jid)
         if j and j["state"] != "working":
+            if j.get("origin"):
+                _settle(j)
             jobs.remove(j)
             _forget_files(j)
         save_queue()
+
+
+def _settle(j):
+    """A finished auto-folder job leaves the list: put its file away first, or it would be found and made again."""
+    if not any(k is not j and k.get("origin") == j["origin"] and k["state"] in ("waiting", "working") for k in jobs):
+        _file_away(j["origin"])
 
 
 def _forget_files(j):
@@ -602,6 +647,8 @@ def clear_finished(kind=None, source=None):
         for j in list(jobs):
             if j["state"] in ("done", "failed", "cancelled") and (kind is None or j["kind"] == kind) \
                     and (source is None or j["source"] == source):
+                if j.get("origin"):
+                    _settle(j)
                 jobs.remove(j)
                 _forget_files(j)
         save_queue()
@@ -651,6 +698,9 @@ def log(msg):
     del activity[60:]
 
 
+_told = set()
+
+
 def _watcher():
     while True:
         time.sleep(8)
@@ -660,8 +710,16 @@ def _watcher():
         try:
             inbox.mkdir(parents=True, exist_ok=True)
             outbox.mkdir(parents=True, exist_ok=True)
+            for p in inbox.iterdir():   # say once why a file is left where it is
+                if p.is_file() and p.suffix.lower() in UNSUPPORTED and str(p) not in _told:
+                    _told.add(str(p))
+                    log(f"⚠️ **{p.name}** was left in the folder: {UNSUPPORTED[p.suffix.lower()]}.")
+            for origin in {j["origin"] for j in list(jobs) if j.get("origin")}:   # (also after a stop, or a restart)
+                if Path(origin).parent == inbox:
+                    _file_away(origin)
+            busy = {j.get("origin") for j in list(jobs)}
             files = [p for p in inbox.iterdir()
-                     if p.is_file() and not p.name.startswith((".", "~$")) and p.suffix.lower() in ALL_TYPES]
+                     if p.is_file() and str(p) not in busy and not p.name.startswith((".", "~$")) and p.suffix.lower() in ALL_TYPES]
         except Exception as e:
             log(f"⚠️ Can't open the folder: {e}")
             continue
@@ -678,11 +736,11 @@ def _watcher():
                     continue
                 sections = kind == "markdown" and S.get("md_layout") == "sections"
                 add_job(p, kind, lang=S["watch_lang"], out_dir=S["vault_dir"] if sections else str(outbox),
-                        source="watch", layout=S.get("md_layout") if kind == "markdown" else None)
+                        source="watch", layout=S.get("md_layout") if kind == "markdown" else None, origin=str(p))
                 made.append("Markdown" if kind == "markdown" else "audiobook")
-            done_dir = inbox / "Done"
-            done_dir.mkdir(exist_ok=True)
-            shutil.move(str(p), unique(done_dir / p.name))
+            if not made:   # a photo, when only audiobooks are asked for: nothing to wait for
+                (inbox / "Done").mkdir(exist_ok=True)
+                shutil.move(str(p), unique(inbox / "Done" / p.name))
             log(f"📥 Found **{p.name}** → making {' + '.join(made) or 'nothing (photo files only make Markdown)'}")
 
 

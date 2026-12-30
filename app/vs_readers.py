@@ -4,11 +4,14 @@ import unicodedata
 import subprocess
 from pathlib import Path
 
-TEXT_TYPES = {".txt", ".md", ".markdown"}
+from vs_ebooks import CHAPTER_SIGN, COMIC_TYPES, EBOOK_TYPES, UNSUPPORTED
+
+TEXT_TYPES = {".txt", ".md", ".markdown", ".text", ".rst", ".org", ".srt", ".vtt"}
 DOC_TYPES = {".docx", ".doc", ".rtf", ".odt", ".html", ".htm"}
-IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".heic", ".tif", ".tiff"}
-DATA_TYPES = {".pptx", ".xlsx", ".xls", ".csv", ".json", ".xml"}   # read with MarkItDown (new in 1.3)
-BOOK_TYPES = sorted(TEXT_TYPES | DOC_TYPES | DATA_TYPES | {".epub", ".pdf"})
+OPEN_TYPES = {".odp", ".ods"}   # LibreOffice slides and sheets
+IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".webp", ".gif", ".bmp"}
+DATA_TYPES = {".pptx", ".xlsx", ".xls", ".csv", ".json", ".xml", ".ipynb"}   # read with MarkItDown (new in 1.3)
+BOOK_TYPES = sorted(TEXT_TYPES | DOC_TYPES | OPEN_TYPES | DATA_TYPES | EBOOK_TYPES | COMIC_TYPES | {".pdf"})
 PDF_ENGINE = {"name": "standard"}  # "standard" (fast) or "docling" (best layout) – set from Settings
 SCAN_MSG = "Scanned PDF – needs OCR"
 ALL_TYPES = sorted(set(BOOK_TYPES) | IMAGE_TYPES)
@@ -141,10 +144,88 @@ def read_txt(path):
             if Path(path).suffix.lower() in (".md", ".markdown"):
                 from vs_convert import hide_pages
                 text = hide_pages(text)
+            if Path(path).suffix.lower() in (".srt", ".vtt"):
+                text = _subtitles(text)
             return text
         except UnicodeDecodeError:
             pass
     return ""
+
+
+def _subtitles(text):
+    """A lecture's or film's subtitles as plain paragraphs, without the times."""
+    out, last = [], ""
+    for line in text.replace("\r", "").split("\n"):
+        t = re.sub(r"<[^>]+>|\{\\[^}]*\}", "", line).strip()
+        if not t or "-->" in t or re.fullmatch(r"\d+", t) or re.match(r"(WEBVTT|NOTE|STYLE|Kind:|Language:)", t) or t == last:
+            continue
+        out.append(t)
+        last = t
+    paras, cur = [], []
+    for t in out:
+        cur.append(t)
+        if len(" ".join(cur).split()) >= 80 and re.search(r"[.!?।][\"'”’]?$", t) or len(cur) >= 40:
+            paras.append(" ".join(cur))
+            cur = []
+    return "\n\n".join(paras + [" ".join(cur)] * bool(cur))
+
+
+def read_opendoc(path):
+    """LibreOffice slides (.odp) and sheets (.ods), straight from the file's own text."""
+    import zipfile
+    from lxml import etree
+    with zipfile.ZipFile(path) as z:
+        if b"encryption-data" in z.read("META-INF/manifest.xml"):
+            raise ValueError("password")
+        root = etree.fromstring(z.read("content.xml"), etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=True))
+    tag = lambda e: e.tag.rsplit("}", 1)[-1] if isinstance(e.tag, str) else ""  # noqa: E731
+    attr = lambda e, n: next((v for k, v in e.attrib.items() if k.endswith("}" + n)), None)  # noqa: E731
+
+    def words(e):
+        t = e.text or ""
+        for c in e:
+            t += {"s": " " * int(attr(c, "c") or 1), "tab": " ", "line-break": "\n"}.get(tag(c)) or words(c)
+            t += c.tail or ""
+        return t
+
+    def table(e):
+        rows = []
+        for r in (x for x in e.iter() if tag(x) == "table-row"):
+            row = []
+            for c in (x for x in r if tag(x) in ("table-cell", "covered-table-cell")):
+                t = "<br>".join(filter(None, (words(q).strip() for q in c.iter() if tag(q) == "p"))).replace("|", "\\|")
+                row += [t.replace("\n", "<br>")] * min(int(attr(c, "number-columns-repeated") or 1), 50 if t else 200)
+            while row and not row[-1]:
+                row.pop()
+            if row:
+                rows += [row] * min(int(attr(r, "number-rows-repeated") or 1), 500)
+        if not rows:
+            return ""
+        wide = max(map(len, rows))
+        lines = ["| " + " | ".join(r + [""] * (wide - len(r))) + " |" for r in rows]
+        return "\n".join([lines[0], "|" + "---|" * wide] + lines[1:])
+    out = []
+    for page in (e for e in root.iter() if tag(e) in ("table", "page") and
+                 not any(tag(a) in ("page", "table") for a in e.iterancestors())):
+        if tag(page) == "table":
+            t = table(page)
+            out += [f"## {attr(page, 'name') or 'Sheet'}", t] if t else []
+            continue
+        n = sum(x.startswith("--- Slide") for x in out) + 1
+        out.append(f"--- Slide {n} ---")
+        titled = False
+        for frame in page:
+            head = attr(frame, "class") == "title"
+            for e in frame.iter():
+                if tag(e) == "table":
+                    out.append(table(e))
+                elif tag(e) in ("p", "h") and not any(tag(a) in ("table", "notes") for a in e.iterancestors()):
+                    t = words(e).strip()
+                    if t:
+                        item = any(tag(a) == "list-item" for a in e.iterancestors())
+                        out.append(f"## {t}" if head and not titled else f"- {t}" if item else t)
+                        titled |= head
+    return "\n\n".join(x for x in out if x)
 
 
 def read_doc(path):
@@ -169,6 +250,8 @@ def read_office(path):
         tries += [X.markitdown]
     if ext in DOC_TYPES:
         tries += [read_doc]
+    if ext in OPEN_TYPES:
+        tries += [read_opendoc]
     last = None
     for fn in tries:
         try:
@@ -180,18 +263,6 @@ def read_office(path):
     if last:
         raise ValueError(X.nice_error(path, last)) from None
     return ""
-
-
-def read_epub(path):
-    import ebooklib
-    from ebooklib import epub
-    book = epub.read_epub(str(path))
-    parts = []
-    for item_id, _ in book.spine:
-        item = book.get_item_with_id(item_id)
-        if item is not None and item.get_type() == ebooklib.ITEM_DOCUMENT:
-            parts.append(html_to_md(item.get_content().decode("utf-8", "replace")))
-    return "\n\n".join(p for p in parts if p.strip())
 
 
 def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
@@ -246,10 +317,14 @@ def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
     if missing:
         text_pages = missing
         progress(0.02, f"Reading the text of {len(text_pages)} page(s)…")
-        chunks = pymupdf4llm.to_markdown(doc, pages=text_pages, page_chunks=True, show_progress=False,
-                                         use_ocr=False, ignore_images=True, ignore_graphics=True)
-        for c in chunks:
-            pages[c["metadata"]["page_number"] - 1] = c["text"]
+        import vs_pdfpages
+        many = vs_pdfpages.read(path, text_pages, lambda done, of: progress(
+            0.02 + 0.9 * done / of * (len(text_pages) / n), f"Reading the text – {done} of {of} pages"))
+        if many is None:   # a short document, or the helpers couldn't do it
+            chunks = pymupdf4llm.to_markdown(doc, pages=text_pages, page_chunks=True, show_progress=False,
+                                             use_ocr=False, ignore_images=True, ignore_graphics=True)
+            many = {c["metadata"]["page_number"] - 1: c["text"] for c in chunks}
+        pages.update(many)
         respaced = _respace(doc, pages, raw, text_pages)
     else:
         respaced = 0
@@ -273,6 +348,7 @@ def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
     # hidden page markers: AI tools and voices ignore them; clean-up and study notes use them
     md = "\n\n".join(f"<!-- page {i + 1} -->\n\n{pages[i]}" for i in sorted(pages) if pages[i].strip())
     md = re.sub(r"\*\*==>.*?<==\*\*", "", md)  # "picture omitted" notes
+    md = re.sub(r"\**<!-- Start of picture text -->\**(.*?)\**<!-- End of picture text -->\**", _picture_text, md, flags=re.S)
     if te_pages:  # old-print 'ra' sign read as a bracket – fixed with the next page in view
         md = TE.fix_brackets(md, te_pages)
     joined = 0
@@ -283,6 +359,17 @@ def read_pdf(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
         raise ValueError(f"{SCAN_MSG}. No readable text was found on any page, so nothing was saved.{_scanner_hint()}")
     return md, dict(pages=n, scan_pdf=is_scan, scanned=scanned, unreadable=unreadable, te_scanned=te_scanned,
                     old_font=old_font, hidden_redone=bool(redo), joined=joined, respaced=respaced, lang=detect_lang(md) if md else (lang if lang != "auto" else "en"))
+
+
+def _picture_text(m):
+    """Words printed inside a picture: whole lines of text (a scanned page) become paragraphs again, a drawing's labels
+    become one short line."""
+    lines = [ln.strip() for ln in re.split(r"<br>|\n", m.group(1)) if ln.strip()]
+    if not lines:
+        return ""
+    if len(lines) >= 5 and sum(len(ln.split()) for ln in lines) / len(lines) >= 4:
+        return "\n\n" + tidy("\n".join(lines)) + "\n\n"
+    return f"\n\n*[Picture: {' · '.join(lines)}]*\n\n".replace("**", "")
 
 
 def _respace(doc, pages, raw, idx):
@@ -355,14 +442,16 @@ def read_any(path, progress=_noop, scan_mode="auto", lang="auto", _finish=True):
         else:
             info["scanned"] = 1
             info["te_scanned"] = int(which == "te")
-    elif ext == ".epub":
-        progress(0.1, "Opening the book…")
-        md = read_epub(p)
-    elif ext in DOC_TYPES or ext in DATA_TYPES:
+    elif ext in EBOOK_TYPES or ext in COMIC_TYPES:
+        import vs_ebooks
+        md, info = vs_ebooks.read(p, progress, scan_mode, lang, _finish)
+    elif ext in DOC_TYPES or ext in DATA_TYPES or ext in OPEN_TYPES:
         progress(0.1, "Opening the document…")
         md = read_office(p)
     elif ext in TEXT_TYPES:
         md = read_txt(p)
+    elif ext in UNSUPPORTED:
+        raise ValueError(f"“{p.name}”: {UNSUPPORTED[ext]}.")
     else:
         raise ValueError(f"AK Book Works can't open {ext or 'this kind of'} files (“{p.name}”). "
                          f"It reads: {', '.join(BOOK_TYPES + sorted(IMAGE_TYPES))}")
@@ -418,7 +507,7 @@ def read_many(paths, progress=_noop, scan_mode="auto", lang="auto"):
 # ------------------------------------------------------- markdown helpers
 def md_to_speech(md):
     """Strip Markdown symbols so the narrator doesn't read them."""
-    t = re.sub(r"<!--.*?-->", "", md, flags=re.S)                 # hidden page markers
+    t = re.sub(r"<!--.*?-->", "", md, flags=re.S).replace(CHAPTER_SIGN, "")   # hidden page and chapter markers
     t = re.sub(r"^-{3} (Page|Slide) \d+ -{3}$", "", t, flags=re.M)  # visible page / slide markers
     t = re.sub(r"^\[\^[^\]]+\]:.*$", "", t, flags=re.M)           # footnote texts (study style)
     t = re.sub(r"\[\^[^\]]+\]", "", t)                            # footnote marks
@@ -472,6 +561,7 @@ def _tidy_title(t):
     t = re.sub(r"<[^>]+>", "", t or "")
     t = re.sub(r"\[(?:sub|sup)\((.*?)\)\]", r"\1", t)        # [sub(a)] -> a
     t = re.sub(r"\b((?:[A-Za-z] ){3,}[A-Za-z])\b", lambda m: m.group(1).replace(" ", ""), t)  # C H A P T E R
+    t = re.sub(r"&#?(\d{2,5});", lambda m: chr(int(m.group(1))), t)             # "&960;" -> π
     t = re.sub(r"[*_`#]", "", t).replace("\xa0", " ")
     return re.sub(r"\s+", " ", t).strip()[:90]
 
@@ -496,12 +586,87 @@ def _merge_small(parts, min_words, keep_first_title=True):
     return merged
 
 
+_MARK_LINE = re.compile(r"^<!-- (part|chapter): (.*?) -->[ \t]*$", re.M)
+
+
+def book_pieces(md):
+    """An ebook's text cut at its own chapter marks: [(part, chapter title, text)]; [] when it has no marks."""
+    marks = list(_MARK_LINE.finditer(md))
+    if sum(m.group(1) == "chapter" for m in marks) < 2:
+        return []
+    out, part = [("", "", md[:marks[0].start()])], ""
+    for m, nxt in zip(marks, marks[1:] + [None]):
+        title, body = _tidy_title(m.group(2)), md[m.end():nxt.start() if nxt else len(md)]
+        if m.group(1) == "part":
+            part = title
+        out.append((part, title, body))
+    return out
+
+
+def for_screen(md):
+    """An ebook's hidden chapter lines -> an invisible sign in the chapter's own "# " line, for text people edit."""
+    out, wait = [], False
+    for line in md.split("\n"):
+        m = _MARK_LINE.fullmatch(line)
+        if m:
+            wait = True
+            continue
+        if wait and line.startswith("# "):
+            line, wait = f"# {CHAPTER_SIGN}{line[2:]}", False
+        out.append(line)
+    return "\n".join(out)
+
+
+def marked_chapters(md, min_words=60):
+    """[(title, text, part)] from an ebook's own chapter list (or the chapter signs of its cleaned text), or []."""
+    pieces = book_pieces(md)
+    if not pieces and CHAPTER_SIGN in md:   # text shown on the One book screen: "# " lines are the chapters
+        cur, fence, lines = ["", []], False, md.split("\n")
+        pieces = [("", *cur)]
+        for line in lines:
+            if line.lstrip().startswith(("```", "~~~")):
+                fence = not fence
+            if not fence and re.match(r"#\s", line):
+                cur = [_tidy_title(line.replace(CHAPTER_SIGN, "").lstrip("# ")), []]
+                pieces.append(("", *cur))
+            cur[1].append(line)
+        pieces[0] = ("", "", lines[:next((i for i, x in enumerate(lines) if re.match(r"#\s", x)), len(lines))])
+        pieces = [(p, t, "\n".join(b)) for p, t, b in pieces]
+        if len(pieces) < 3:
+            return []
+    if not pieces:
+        return []
+    size = lambda b: len(re.sub(r"<!--.*?-->|^#.*$", "", b, flags=re.M).split())  # noqa: E731 – without its own name
+    out, held = [], ""   # held: a title page or a part's name page, too small for a file: it goes in front of the next
+    held_part = ""
+    for part, title, body in pieces:
+        if not body.strip():
+            continue
+        if held and part != held_part and out and out[-1][2] == held_part:   # never carried into another part
+            out[-1][1] += "\n\n" + held.strip()
+            held = ""
+        if size(body) < min_words:
+            held, held_part = held + "\n\n" + body, part
+            continue
+        out.append([title or "Opening pages", (held.strip() + "\n\n" + body.strip()).strip(), part])
+        held = ""
+    if held.strip():
+        if out:
+            out[-1][1] += "\n\n" + held.strip()
+        else:
+            out.append(["Opening pages", held.strip(), ""])
+    return [tuple(x) for x in out] if len(out) >= 2 else []
+
+
 def split_chapters(md, min_words=60):
     """Find the chapters in a Markdown book.
 
     Uses "Chapter 3" / "Part II" lines when the book has them (the most reliable sign), otherwise
     # headings, otherwise # and ## headings. Headings inside code blocks are ignored. Tiny bits
-    (title pages etc.) are joined to the next part."""
+    (title pages etc.) are joined to the next part. When an ebook brought its own chapter list, that is followed."""
+    own = marked_chapters(md, min_words)
+    if own:
+        return [(t, b) for t, b, _ in own]
     lines = md.splitlines()
     cands, fence = [], False
     for n, line in enumerate(lines):
@@ -632,56 +797,133 @@ def split_chapters(md, min_words=60):
     return [(t or ("Opening pages" if i == 0 else f"Part {i + 1}"), b) for i, (t, b) in enumerate(merged)] or [("", md)]
 
 
+_JUNK_MARK = re.compile(r"(?i)^(backward_|_)?fn(ref)?[_-]|^\S*_\S*_\S*$|^(page|slide)\s*\d+$|^untitled$|^bookmark\s*\d*$")
+_DECIMAL = re.compile(r"^(\d{1,2})\.(\d{1,2})\.?\s+\S")
+
+
+def _bookmarks(path):
+    """A PDF's bookmarks -> (chapters, parts, topics): [(title, first page)] twice, and [(title, page, depth 2–5)].
+    Parts only when the book really has them; topics are all the smaller headings inside the chapters."""
+    if Path(path).suffix.lower() != ".pdf":
+        return [], [], []
+    key = (str(path), Path(path).stat().st_mtime_ns if Path(path).exists() else 0)
+    if key not in _marks_seen:
+        _marks_seen.clear()
+        try:
+            _marks_seen[key] = _read_bookmarks(path)
+        except Exception:
+            _marks_seen[key] = ([], [], [])
+    return _marks_seen[key]
+
+
+_marks_seen = {}
+
+
+def _read_bookmarks(path):
+    import pymupdf
+    from vs_ebooks import _plan
+    doc = pymupdf.open(path)
+    toc = [(l, _tidy_title(t), p) for l, t, p in doc.get_toc(simple=True)
+           if p and p > 0 and _tidy_title(t) and not _JUNK_MARK.match(t.strip())]
+    if len(toc) < 2:
+        return [], [], []
+    toc = _under_their_chapter(doc, toc)
+    role = _plan([(l, t) for l, t, _ in toc])
+    count = lambda what: sum(r == what for r in role.values())  # noqa: E731
+    if count("chapter") <= 2 and count(2) >= 4:   # one or two big blocks: the level below holds the chapters
+        role = {i: ("part" if r == "chapter" and role.get(i + 1) == 2 else "chapter" if r == 2 else
+                    r - 1 if isinstance(r, int) else r) for i, r in role.items()}
+    chapters, parts, topics, waiting = [], [], [], None
+    for i, (_, t, p) in enumerate(toc):
+        r = role.get(i)
+        if r == "part":
+            parts.append((t, p))
+            waiting = p if waiting is None else waiting
+        elif r == "chapter":   # the part's own name page belongs to its first chapter
+            chapters.append((t, waiting if waiting and 0 <= p - waiting <= 3 else p))
+            waiting = None
+        elif isinstance(r, int):
+            topics.append((t, p, r))
+    return (chapters, parts if len(parts) >= 2 else [], topics) if len(chapters) >= 2 else ([], [], topics)
+
+
+def _under_their_chapter(doc, toc):
+    """Bookmarks "2.1 Courts", "2.2 Jurisdiction" beside the chapters -> under a "Chapter 2" of their own."""
+    top = min(l for l, _, _ in toc)
+    small = [t for l, t, _ in toc if l == top and _DECIMAL.match(t)]
+    if len(small) < 6 or len(small) < 0.4 * sum(l == top for l, _, _ in toc):
+        return toc
+    out, now = [], None
+    for l, t, p in toc:
+        m = _DECIMAL.match(t) if l == top else None
+        if m:
+            if m.group(1) != now:
+                now, name, first = m.group(1), "", p
+                for q in range(max(1, p - 2), p + 1):
+                    hit = re.search(rf"(?im)^\W*chapter\s+{now}\b[ \t:.–—-]*([^\n]*)\n?([^\n]*)", doc[q - 1].get_text())
+                    if hit:
+                        name = next((_tidy_title(x) for x in hit.groups() if re.search(r"[^\W\d_]{3}", x)), "")
+                        first = q
+                        break
+                out.append((top, f"Chapter {now}" + (f" – {name}" if name and not _DECIMAL.match(name) else ""), first))
+            out.append((top + 1, t, p))
+        else:
+            if l == top:
+                hit = re.match(r"(?i)chapter\s+(\d+)", t)
+                now = hit.group(1) if hit else None
+            out.append((l if l == top else l + 1, t, p))
+    return out
+
+
 def book_outline(path):
     """The book's own chapter list from its PDF bookmarks: [(title, first page)], or [] if it has none."""
-    if Path(path).suffix.lower() != ".pdf":
-        return []
-    try:
-        import pymupdf
-        toc = pymupdf.open(path).get_toc(simple=True)
-    except Exception:
-        return []
-    def level(n):
-        return [(_tidy_title(t), p) for l, t, p in toc if l == n and p and p > 0 and _tidy_title(t)]
-    one, two = level(1), level(2)
-    parts = sum(bool(re.match(r"(?i)part\b", t)) for t, _ in one)
-    if len(one) >= 4 and not (parts >= 0.3 * len(one) and len(two) > len(one)):
-        return one
-    if len(two) >= 4:
-        return two
-    return one if len(one) >= 2 else []
+    return _bookmarks(path)[0]
 
 
 def book_parts(path):
     """When the book's chapters sit inside parts ("Part I …" bookmarks with chapters under them): [(part, first page)]."""
-    if Path(path).suffix.lower() != ".pdf":
-        return []
-    try:
-        import pymupdf
-        toc = pymupdf.open(path).get_toc(simple=True)
-    except Exception:
-        return []
-    one = [(_tidy_title(t), p) for l, t, p in toc if l == 1 and p and p > 0 and _tidy_title(t)]
-    two = [1 for l, _, p in toc if l == 2 and p and p > 0]
-    parts = sum(bool(re.match(r"(?i)part\b", t)) for t, _ in one)
-    if parts >= 2 and parts >= 0.3 * len(one) and len(two) > len(one):
-        return [(t, p) for t, p in one if re.match(r"(?i)(part|book|volume|division)\b", t)]
-    return []
+    return _bookmarks(path)[1]
+
+
+def book_topics(path):
+    """Every smaller heading in the PDF's bookmarks: [(title, page, how deep: 2 = straight under a chapter)]."""
+    return _bookmarks(path)[2]
 
 
 def split_by_outline(md, outline, min_words=60):
-    """Cut a Markdown book (with hidden page markers) at the pages its bookmarks point to."""
+    """Cut a Markdown book (with hidden page markers) where its chapters start: at the chapter's title when it stands
+    somewhere down its page, otherwise at the top of the page."""
+    from vs_index import _bare, norm
     outline = sorted(outline, key=lambda e: e[1])
     bits = re.split(r"(?=<!-- page \d+ -->)", md)
     parts = [[outline[0][0], []]]
     k = 0
+
+    def title_at(lines, title, start):
+        want = norm(title)
+        for i in range(start, len(lines)):
+            got = norm(_bare(lines[i]))
+            if not got or not want:
+                continue
+            j = i
+            while len(got) < len(want) and want.startswith(got) and j + 1 < len(lines) and j < i + 6:
+                j += 1
+                got += norm(_bare(lines[j]))
+            if got == want:
+                return i
+        return None
     for bit in bits:
         m = re.match(r"<!-- page (\d+) -->", bit)
         if m:
-            page = int(m.group(1))
+            page, lines, at = int(m.group(1)), bit.split("\n"), 0
             while k + 1 < len(outline) and outline[k + 1][1] <= page:
                 k += 1
+                cut = title_at(lines, outline[k][0], at) if outline[k][1] == page else None
+                if cut and any(len(x.split()) >= 8 and re.search(r"[.!?;:”\"’')\]]\W*$", x) for x in lines[1:cut]):   # the end of the chapter before
+                    parts[-1][1].append("\n".join(lines[at:cut]) + "\n")
+                    at = cut
                 parts.append([outline[k][0], []])
+            bit = "\n".join(lines[at:])
         parts[-1][1].append(bit)
     parts = [[t, "".join(b)] for t, b in parts if "".join(b).strip()]
     merged = _merge_small(parts, min_words, keep_first_title=False)
@@ -733,29 +975,24 @@ def book_details(path):
     ext = p.suffix.lower()
     title, author, cover = re.sub(r"[_]+", " ", p.stem).strip(), "", None
     try:
-        if ext == ".epub":
-            from ebooklib import epub
+        if ext in EBOOK_TYPES or ext in COMIC_TYPES:
             import io
+            import vs_ebooks
             from PIL import Image
-            book = epub.read_epub(str(p))
-            t = book.get_metadata("DC", "title")
-            a = book.get_metadata("DC", "creator")
-            title = (t[0][0] if t else title).strip() or title
-            author = (a[0][0] if a else "").strip()
-            meta_cover = book.get_metadata("OPF", "cover")
-            cid = next((m[1].get("content") for m in meta_cover if m[1].get("content")), None) if meta_cover else None
-            items = [book.get_item_with_id(cid)] if cid else []
-            items += [i for i in book.get_items() if i.media_type and i.media_type.startswith("image")
-                      and "cover" in (i.get_name() or "").lower()]
-            for it in items:
-                if it is not None:
-                    cover = Image.open(io.BytesIO(it.get_content())).convert("RGB")
-                    break
+            t, author, picture = vs_ebooks.details(p)
+            title = t.strip() or title
+            if picture:
+                cover = Image.open(io.BytesIO(picture)).convert("RGB")
         elif ext == ".pdf":
             import pymupdf
             from PIL import Image
             doc = pymupdf.open(str(p))
-            m = doc.metadata or {}
+            m = dict(doc.metadata or {})
+            chapter_names = {re.sub(r"\W+", "", t).lower() for _, t, _ in doc.get_toc()}
+            if re.match(r"(?i)chapter\s*\d", (m.get("title") or "").strip()) or (
+                    len(chapter_names) > 8 and re.sub(r"\W+", "", m.get("title") or "").lower() in chapter_names
+                    and re.match(r"(?i)(chapter|part|unit|section|preface|introduction|cover)\b", (m.get("title") or "").strip())):
+                m["title"] = title   # some makers save the first chapter's name as the book's: the file's own name is better
             if (m.get("title") or "").strip() and len(m["title"]) < 120 and not m["title"].lower().endswith((".pdf", ".doc", ".docx")):
                 title = m["title"].strip()
             else:  # no title saved in the file: use the biggest words on the first page
@@ -765,7 +1002,7 @@ def book_details(path):
                     big = max(sp["size"] for sp in spans)
                     t = " ".join(sp["text"].strip() for sp in spans if sp["size"] >= big - 0.5)
                     t = re.split(r"\s+(?:an?\s+\w+\s+)?by\s+[A-Z]|\s+an?\s+(?:novel|story|memoir|play)\b|\s+రచన", t, maxsplit=1, flags=re.I)[0].strip()
-                    if 2 <= len(t) <= 100:
+                    if 2 <= len(t) <= 100 and not re.search(r"(?i)\bcopyright\b.*\d{4}|©|all rights reserved|\bisbn\b", t):
                         title = t
             author = (m.get("author") or "").strip()
             if not author:

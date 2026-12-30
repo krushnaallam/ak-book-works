@@ -1,4 +1,5 @@
 """AK Book Works – the Mac app. Starts the engine and shows it in its own window (no browser needed)."""
+import json
 import os
 import socket
 import threading
@@ -24,6 +25,40 @@ def free_port(preferred=7860):
     return preferred
 
 
+SIZE = APP_DIR.parent / "data" / "window.json"   # the size you left the window at
+SMALLEST = (860, 620)
+
+
+def title_bar():
+    from AppKit import NSMakeRect, NSWindow, NSWindowStyleMaskTitled
+    return int(NSWindow.frameRectForContentRect_styleMask_(NSMakeRect(0, 0, 100, 100), NSWindowStyleMaskTitled).size.height) - 100
+
+
+def remember_size(wide, high, _timer=[None]):
+    """Called while the window is being resized: saves the size once it has stopped changing."""
+    if _timer[0]:
+        _timer[0].cancel()
+    _timer[0] = threading.Timer(.6, lambda: SIZE.write_text(json.dumps([int(wide), int(high) - title_bar()]), encoding="utf-8"))
+    _timer[0].daemon = True
+    _timer[0].start()
+
+
+def window_size():
+    """The size from last time, or one that suits this Mac's screen – never bigger than fits on it."""
+    try:
+        from AppKit import NSScreen
+        room = NSScreen.mainScreen().visibleFrame().size
+        wide, high = int(room.width), int(room.height) - title_bar()
+    except Exception:
+        wide, high = 1280, 800
+    try:
+        w, h = json.loads(SIZE.read_text(encoding="utf-8"))
+        w, h = int(w), int(h)
+    except Exception:
+        w, h = min(1480, int(wide * .9)), min(1120, int(high * .96))
+    return max(SMALLEST[0], min(w, wide)), max(SMALLEST[1], min(h, high))
+
+
 def main():
     import webview
 
@@ -38,8 +73,11 @@ def main():
                 break
         time.sleep(0.1)
 
-    window = webview.create_window(B.APP_NAME, ui.window_url(port), width=1180, height=900,
-                                   min_size=(860, 620), background_color="#1b1f4b", text_select=True)
+    B.set_window_mode(ui.S.get("mode"))
+    width, height = window_size()
+    window = webview.create_window(B.APP_NAME, ui.window_url(port), width=width, height=height, min_size=SMALLEST,
+                                   background_color=ui.page_colour(), text_select=True)
+    window.events.resized += remember_size
 
     def on_closing():  # runs for the close button, ⌘Q and the Dock's Quit
         left = ui.unfinished()

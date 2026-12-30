@@ -12,6 +12,9 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 
+from vs_ebooks import EBOOK_MARK
+from vs_readers import book_pieces, for_screen
+
 OPTIONS = {
     "headers": "Page numbers, running headers & footers",
     "front": "Contents page & copyright / publisher page",
@@ -27,6 +30,55 @@ STYLE_LABELS = {
     "study": {"notes": "Footnotes → proper notes at the end", "figures": "Pictures → one short caption line"},
 }
 DEFAULTS = {"audiobook": list(OPTIONS), "study": [k for k in OPTIONS if k != "links"]}
+
+
+# Whole chapters that aren't what the book teaches. Each has a size limit, so a real chapter that happens to be called
+# "Copyright" (in a law book) or "Index numbers" is never taken for one of these.
+_FRONT_NAMES = [(r"(front |inside )?cover( page| image)?|half[- ]title( page)?|title page|frontispiece|landmarks", 150),
+                (r"copyright( page| notice| information)?|legal notice|imprint|publisher.?s? (note|page|information)|disclaimer", 1200),
+                (r"dedication|dedicated to.*|epigraph", 250),
+                (r"(brief |detailed |full |short |summary |general )?(table of |summary of )?contents.*|toc|contents at a glance|విషయ ?సూచిక", 0),
+                (r"(list|table) of (figures|tables|illustrations|maps|plates|photographs|boxes|cases|statutes|legislation)", 0),
+                (r"(advance |early )?praise( for.*)?|(also|books|other books|other titles|more) (by|from) .*|what readers are saying.*", 3000)]
+# prefaces are kept, but the book itself hasn't started yet: a contents page or a table of cases may still follow
+_BEFORE = [(r"(preface|foreword|introduction to the .* edition|about the .*|publisher|publisher.?s? note|note (to|on) .*|acknowledge?ments?|"
+            r"how to use .*|list of .*|abbreviations)\b.*", 1)]
+_BACK_NAMES = [(r"(general |subject |name |author |case )?index( of (names|subjects|cases))?|పదసూచిక|అనుక్రమణిక", 0),
+               (r"about the (authors?|editors?|publisher|translators?|type|cover|book.?s? design).*|author bio.*|colophon", 2000),
+               (r"(also|books|other books|other titles|more) (by|from) .*|newsletter.*|back cover|ad(vertisement)?s?|coming soon.*|(the )?(full )?project gutenberg.*licen[sc]e.*|licen[sc]e", 4000),
+               (r"acknowledge?ments?|credits|permissions|(photo|picture|image|illustration) credits", 2500),
+               (r"(select(ed)? )?bibliography|references|works cited|further reading", 0)]
+
+
+def _named(title, names):
+    t = re.sub(r"[*_#`]", "", title or "").strip(" .:–—-").lower()
+    return next((limit for rx, limit in names if re.fullmatch(rx, t)), None)
+
+
+def _is_list(text):
+    """Mostly short lines: a contents page, an index, a list of books – not sentences to study."""
+    lines = [ln for ln in re.sub(r"<!--.*?-->|<[^>]+>", "", text).split("\n") if ln.strip()]
+    prose = sum(len(ln.split()) > 25 and not re.search(r"\d{4}|\d+\s*[-–,]\s*\d+", ln) for ln in lines)
+    return bool(lines) and prose <= 0.1 * len(lines)
+
+
+def set_aside(chapters):
+    """Which of [(title, text)] are only cover, copyright, contents, adverts, index …: a set of positions.
+    Careful: names must match, sizes must fit, front pages must come first – and something must be left."""
+    out, n = set(), [_words(b) for _, b in chapters]
+    total, started = sum(n), False
+    for i, (title, body) in enumerate(chapters):
+        front, back = _named(title, _FRONT_NAMES), _named(title, _BACK_NAMES)
+        limit = front if front is not None and not started else back
+        ok = limit is not None and (n[i] <= limit if limit else _is_list(body) or n[i] < 40)
+        if ok and back is not None and limit == back and front is None:
+            ok = n[i] < 0.35 * total
+        if ok:
+            out.add(i)
+        elif not _named(title, _BEFORE) and n[i] > 300 or _named(title, [(r"(chapter|part|section|unit|lesson)\b.*|\d+\b.*", 1)]):
+            started = True
+    kept = sum(n) - sum(n[i] for i in out)
+    return out if kept > 0.4 * total and len(out) < len(chapters) else set()
 
 
 def option_choices(style):
@@ -53,6 +105,7 @@ COPYRIGHT = re.compile(
 ADS = re.compile(r"^#*\s*\**\s*(also by|other books by|more from|coming soon|about the publisher|"
                  r"ఇతర\s*పుస్తకాలు|ఇదే\s*రచయిత)", re.I)
 URL = re.compile(r"(https?://\S+|www\.\S+|\b[\w.+-]+@[\w-]+\.[\w.]+\b)")
+PICTURE_NOTE = re.compile(r"\*\[Picture: [^\]\n]*\]\*")   # a picture's description, or the words inside a drawing
 MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|\*\*==>.*?<==\*\*|<img[^>]*>", re.I)
 CAPTION = re.compile(r"^\**\s*(fig\.?|figure|image|illustration|photo|plate|chart|map|చిత్రం|పటం)\s*[\d.:-]+\s*(.{0,160})$", re.I)
 SUPS = "¹²³⁴⁵⁶⁷⁸⁹⁰"
@@ -103,9 +156,15 @@ def _split_pages(md):
     return pages
 
 
-def clean(md, style="audiobook", options=None, pages=None):
+KEPT_APART = {"contents page", "copyright / publisher lines", "index / adverts at the end", "scanning junk",
+              "pages that aren't the book itself"}   # what goes into a study book's "Left out" file
+_SITE_LINE = re.compile(r"(?i)\b[\w-]{2,}\.(com|org|net|sk|io|li|rs|is|to|info|me|in)\b|telegram|\be-?books? (from|at)\b")
+
+
+def clean(md, style="audiobook", options=None, pages=None, left=None):
     """-> (clean_markdown, report, removed). report = {what: count} + words_before/words_after;
-    removed = {what: [examples]} for the preview."""
+    removed = {what: [examples]} for the preview. left: a list that gets the full text of everything taken out of
+    the book itself (contents page, index …), as (what, text), so a study book can keep it apart instead of losing it."""
     opts = set(DEFAULTS[style] if options is None else options)
     report, removed = Counter(), defaultdict(list)
 
@@ -113,8 +172,47 @@ def clean(md, style="audiobook", options=None, pages=None):
         report[what] += n
         if len(removed[what]) < 6:
             removed[what].append(text[:160])
+        if left is not None and what in KEPT_APART:
+            left.append((what, text))
 
     before = _words(md)
+    ebook = md.lstrip().startswith(EBOOK_MARK)
+    if ebook:   # an ebook has no page headers, page numbers or scanning mistakes, and its own chapter list says what is what
+        md = md.replace(EBOOK_MARK, "", 1).lstrip()
+        pieces = book_pieces(md)
+        if pieces:
+            if opts & {"front", "back"}:
+                first = pieces[0]
+                small = _words(first[2]) < min(1500, 0.05 * before)
+                away = {i + 1 for i in set_aside([(t, b) for _, t, b in pieces[1:]])}
+                if small and _words(first[2]) and COPYRIGHT.search(first[2]):
+                    away.add(0)
+                for i in sorted(away):
+                    drop("pages that aren't the book itself", f"## {pieces[i][1] or 'Before the first chapter'}\n\n{pieces[i][2].strip()}")
+                keep, part = [], ""
+                for i, (p, t, b) in enumerate(pieces):
+                    if i in away:
+                        continue
+                    mark = "" if i == 0 else f"<!-- part: {t} -->" if p == t and p != part else f"<!-- chapter: {t} -->"
+                    if p == t:
+                        part = p
+                    keep.append(f"{mark}\n\n{b.strip()}".strip())
+                md = "\n\n".join(k for k in keep if k)
+            opts -= {"front", "back"}
+        opts -= {"headers", "junk"}
+        lines = Counter(ln.strip() for ln in md.split("\n") if 0 < len(ln.split()) <= 9)   # "Downloaded from site.com" …
+        spam = {ln for ln, c in lines.items() if c >= 3 and _SITE_LINE.search(ln) and not ln.startswith(("#", "|", "`", "<!--"))}
+        if spam:
+            for ln in spam:
+                drop("website lines", ln, lines[ln])
+            md = "\n".join(ln for ln in md.split("\n") if ln.strip() not in spam)
+        if style == "audiobook":
+            if "notes" in opts:
+                md, a = re.subn(r"^\[\^[^\]]+\]:.*$", "", md, flags=re.M)
+                md, b = re.subn(r"\[\^[^\]]+\]", "", md)
+                if a + b:
+                    report["footnotes"] += max(a, b)
+            md = for_screen(md)
     if "fixes" in opts:
         md2 = unicodedata.normalize("NFC", md)
         for a, b in LIGATURES.items():
@@ -138,9 +236,16 @@ def clean(md, style="audiobook", options=None, pages=None):
                         cand[_norm(p)] += 1
             limit = max(3, int(npages * 0.25))
         else:
-            cand = Counter(_norm(p) for _, ps in book for p in ps if len(p) <= 90 and "\n" not in p
-                           and not SENT_END.search(p.rstrip("*_ ")))
-            limit = max(3, int(npages * 0.2))
+            # no pages (Word, text …): only a plain line that comes back about every other page can be a page header –
+            # never a heading, a table row, a list item or code, which are part of the book
+            cand, code = Counter(), False
+            for p in (p for _, ps in book for p in ps):
+                fences = len(re.findall(r"^\s*(?:```|~~~)", p, flags=re.M))
+                if not code and not fences and len(p) <= 90 and "\n" not in p and not SENT_END.search(p.rstrip("*_ ")) \
+                        and not re.match(r"\s*(?:#|\||[-*+>]\s|\d+[.)]\s|\[\^)", p):
+                    cand[_norm(p)] += 1
+                code ^= fences % 2 == 1
+            limit = max(8, int(npages * 0.4))
         repeated = {k for k, c in cand.items() if c >= limit and len(k) >= 3}
         if have_marks:  # "62 Chapter 3 ■ The Agent Loop" – a chapter's own running header, with the page number
             for p_ in {p for _, ps in book for p in {*ps[:2], *ps[-2:]}}:
@@ -187,11 +292,11 @@ def clean(md, style="audiobook", options=None, pages=None):
             for j, p in enumerate(ps):
                 one = "\n" not in p
                 edge = j < 2 or j >= len(ps) - 2
-                if one and PAGE_NUMBER.match(p.strip("*_# ")) and (edge or not have_marks):
+                if one and PAGE_NUMBER.match(p.strip("*_# ")) and (edge if have_marks else not p.startswith("#")):
                     drop("page numbers", p)
                     continue
                 k = _norm(p)
-                if one and k in repeated and (edge or not have_marks):
+                if one and k in repeated and (edge if have_marks else not re.match(r"\s*(?:#|\||[-*+>]\s)", p)):
                     exact = re.sub(r"[#*_`\s]+", " ", p).strip().lower()  # numbers kept: "Chapter 1" ≠ "Chapter 2"
                     if p.lstrip().startswith("#") and exact not in seen:  # keep each chapter heading once
                         seen.add(exact)
@@ -342,6 +447,9 @@ def clean(md, style="audiobook", options=None, pages=None):
             if PAGE_MARK.match(p):
                 continue
             new, k = MD_IMAGE.subn("", p)
+            if style == "audiobook":
+                new, k2 = PICTURE_NOTE.subn("", new)
+                k += k2
             if k:
                 report["picture notes"] += k
                 items[i] = p = new.strip()
@@ -381,6 +489,9 @@ def clean(md, style="audiobook", options=None, pages=None):
                     keep.append(line)
                     continue
                 letters = sum(ch.isalpha() for ch in s)
+                if style == "study" and re.search(r"\d.*[=+×÷<>%°/^]|[=+×÷<>^].*\d|=", s):   # a formula or a figure
+                    keep.append(line)
+                    continue
                 if not in_code and s and not s.startswith("|") and len(s) < 60 and letters / len(s) < 0.4 \
                         and not re.fullmatch(r"[-*_=#\s]+", s) and not re.fullmatch(r"\*\[Figure.*", s):
                     drop("scanning junk", s)
@@ -396,7 +507,12 @@ def clean(md, style="audiobook", options=None, pages=None):
                  if not (PAGE_MARK.match(p) and (k + 1 == len(items) or PAGE_MARK.match(items[k + 1])))]
 
     text = "\n\n".join(items)
+    codes = []
     if "fixes" in opts:
+        def put_by(m):   # code examples keep their spaces and line breaks
+            codes.append(m.group(0))
+            return f"\ue000{len(codes) - 1}\ue001"
+        text = re.sub(r"^(```|~~~~?)[^\n]*\n.*?^\1[ \t]*$", put_by, text, flags=re.M | re.S)
         text, k1 = re.subn(r"(\w)-\n(\w)", r"\1\2", text)
         text, k2 = re.subn(r"(?<![.!?:;\"”’।)\]|>\-\n])\n(?![\n#>|*\-+\d\[<])(?=[a-zఀ-౿(\"“‘])", " ", text)
         text = re.sub(r"[ \t]{2,}", " ", text)
@@ -405,16 +521,19 @@ def clean(md, style="audiobook", options=None, pages=None):
             report["broken lines joined"] += k1 + k2
 
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if codes:
+        text = re.sub("\ue000(\\d+)\ue001", lambda m: codes[int(m.group(1))], text)
     rep = {k: v for k, v in report.items() if v}
     rep["words_before"], rep["words_after"] = before, _words(text)
     return text, rep, dict(removed)
 
 
-def summary(rep, lang="en"):
+def summary(rep, lang="en", listening=True):
     """A friendly one-paragraph report."""
     if not rep:
         return ""
-    items = [f"**{v:,}** {k}" for k, v in rep.items() if k not in ("words_before", "words_after")]
+    items = ["**1** page that isn't the book itself" if v == 1 and k == "pages that aren't the book itself" else f"**{v:,}** {k}"
+             for k, v in rep.items() if k not in ("words_before", "words_after")]
     if not items:
         return "✨ **Clean-up:** nothing to remove – this book was already tidy."
     saved = rep.get("words_before", 0) - rep.get("words_after", 0)
@@ -422,7 +541,7 @@ def summary(rep, lang="en"):
         return "✨ **Tidied:** " + ", ".join(items) + ". No clutter needed removing."
     mins = saved / (110 if lang == "te" else 155)
     t = f"about **{mins:.0f} min** less listening" if mins >= 1 else "a little less listening"
-    return "✨ **Cleaned up:** " + ", ".join(items) + f". **{max(saved, 0):,} fewer words** – {t}."
+    return "✨ **Cleaned up:** " + ", ".join(items) + f". **{max(saved, 0):,} fewer words**" + (f" – {t}." if listening else ".")
 
 
 def preview_html(removed):

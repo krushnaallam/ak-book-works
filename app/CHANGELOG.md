@@ -1,5 +1,34 @@
 # AK Book Works – what's new
 
+## 2.0.0 – Where is what
+- **A small guide for your AI:** every converted book now has a file called *00 - Where is what*. It lists every chapter and
+  topic with the file it is in, so an AI reads one small file and then opens just the part it needs. Even a law book of 2,300
+  pages gets a guide of only a few thousand tokens. The Claude connection uses the same lists.
+- **Chapters in books without bookmarks:** scans and older PDFs often have no list of chapters inside. The app now finds them
+  from the printed contents page and from the chapter headings on the pages.
+- **Tidier topics:** lines printed at the top of every page (*Chapter XI*) no longer turn into topics.
+- **Red and bronze, and dark by default:** a flat, matte look without shine, with a matching logo. Prefer light, or the same as
+  your Mac? Choose it in *Settings → Dark mode and colours*. Each big update brings new colours; keep a favourite there too.
+- **Fits your screen:** the window opens at a size that suits your Mac, uses the full width, and remembers the size you choose.
+- **Auto size for the small files:** the app now decides where to cut. Each topic gets a file of its own, short topics stay
+  together and very long ones are cut. Prefer a fixed number of words? Untick *Auto size* on *Books → Markdown*.
+- **Fewer buttons:** buttons for a book appear when you tap it, and *Stop*, *Undo* and *Clear* only when there is something to
+  stop, undo or clear.
+- **Auto folder: Done means done.** An original moves to *Done* only when its Markdown and audiobook are both finished. If
+  something went wrong it goes to *Not converted*, and *Try again* picks it up from there.
+- **No silent gaps in audiobooks:** a sentence the voice can't say is tried again; if it still fails, the book is finished and
+  the sentence is listed in *Not read aloud.txt*.
+- **Faster ebooks:** reading an EPUB takes about half the time.
+- **More private:** the app's window can only open files from the app's own folders, not from the rest of your home folder.
+
+## 1.8.0 – Any book to Markdown, and your AI can read them
+- **Ebooks and much more:** EPUB, Kindle (.mobi, .azw, .azw3, .prc), FB2, Word, PowerPoint, Excel, OpenDocument, web pages,
+  comics, subtitles and notebooks, for Markdown and for audiobooks. Books locked by a shop can't be read.
+- **Books → Markdown comes first:** drop in any book and get clean files, chapter by chapter. Copyright pages, contents,
+  adverts and the index move to one *Left out* note, and a check confirms that every word of the chapters was saved.
+- **Connect Claude:** one button lets Claude list your books, open one small section, search all of them or convert a new one.
+  Other AI apps that support MCP can use the same connection.
+
 ## 1.7.0 – A new look
 - **New logo:** the open book now has cream pages and a gold cover, and a glowing sound wave rises from it, under the
   AK monogram. It stays clear even at the small sizes in the Dock and Finder. If you chose your own logo in Settings,

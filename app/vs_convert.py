@@ -11,7 +11,7 @@ import shutil
 import threading
 from pathlib import Path
 
-MID_TYPES = {".pptx", ".xlsx", ".xls", ".csv", ".json", ".xml", ".html", ".htm"}
+MID_TYPES = {".pptx", ".xlsx", ".xls", ".csv", ".json", ".xml", ".html", ".htm", ".ipynb"}
 DOCLING_TYPES = {".docx"}
 
 _mid = None
@@ -35,8 +35,10 @@ def tokens_note(text_or_chars):
 
 
 def show_pages(md):
-    """Hidden page markers -> visible '--- Page N ---' lines (used in the saved Markdown)."""
-    return PAGE_HIDDEN.sub(lambda m: f"--- Page {m.group(1)} ---", md or "")
+    """Hidden page markers -> visible '--- Page N ---' lines (used in the saved Markdown). An ebook's hidden chapter
+    lines have done their work by then, so they go."""
+    md = re.sub(r"^<!-- (?:ebook|(?:part|chapter): .*?) -->[ \t]*\n*", "", md or "", flags=re.M)
+    return PAGE_HIDDEN.sub(lambda m: f"--- Page {m.group(1)} ---", md)
 
 
 def hide_pages(md):

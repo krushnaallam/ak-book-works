@@ -21,10 +21,12 @@ import autosync  # noqa: E402
 import gradio as gr  # noqa: E402
 
 import branding as B  # noqa: E402
+import look  # noqa: E402
 import vs_engine as E  # noqa: E402
-from vs_readers import (ALL_TYPES, BOOK_TYPES, SCAN_MODES, book_details, book_outline, detect_lang,  # noqa: E402
+from vs_readers import (ALL_TYPES, BOOK_TYPES, SCAN_MODES, book_details, detect_lang, for_screen,  # noqa: E402
                         read_any, read_many, scan_note)
 import vs_clean as C  # noqa: E402
+from vs_ebooks import EBOOK_MARK  # noqa: E402
 
 S = E.S
 
@@ -32,7 +34,7 @@ S = E.S
 SCAN_LABEL = {v: k for k, v in SCAN_MODES.items()}
 LANG_CHOICES = [("English", "en"), ("తెలుగు  Telugu", "te")]
 LANG_CHOICES_AUTO = [("Work it out for me", "auto"), ("English", "en"), ("తెలుగు  Telugu", "te")]
-LAYOUTS = [("📑 Small sections – parts › chapters › sections, about 1,500 words each (best for AI and Obsidian)", "sections"),
+LAYOUTS = [("📑 Small sections – parts › chapters › sections (best for AI and Obsidian)", "sections"),
            ("📚 One file per chapter + a contents file", "chapters"),
            ("📄 One single file", "single")]
 
@@ -45,15 +47,16 @@ def gdrive_books():
     return None
 
 
-def layout_view(layout):
+def layout_view(layout, auto=True):
     """Show the settings that belong to the chosen Markdown layout."""
     sec = layout == "sections"
-    return gr.update(visible=layout == "chapters"), gr.update(visible=sec), gr.update(visible=not sec), gr.update(visible=sec)
+    return (gr.update(visible=layout == "chapters"), gr.update(visible=sec), gr.update(visible=sec and not auto),
+            gr.update(visible=not sec), gr.update(visible=sec))
 
 
 QUALITY = [("Standard – small files (64 kbps)", 64), ("Good (96 kbps)", 96), ("Best – bigger files (128 kbps)", 128)]
-HEADERS = ["ID", "Book", "Type", "Done", "Status"]
-WIDTHS = ["8%", "25%", "15%", "13%", "39%"]
+HEADERS = ["", "Book", "Type", "Done", "Status"]
+WIDTHS = ["6%", "27%", "15%", "13%", "39%"]
 AUDIO_EXT = (".mp3", ".wav", ".m4b", ".m4a")
 PICK_HINT = "👆 _Tap a row in the list to choose it._"
 
@@ -65,8 +68,13 @@ def save_settings(**changes):
     if any(str(Path(v).expanduser()) != S[k] for k, v in typed.items()):
         gr.Warning("That isn't a full folder path (like /Users/you/Music/Books), so the folder wasn't changed.")
     for k in E.FOLDER_KEYS:
-        if S[k] not in demo.allowed_paths:
-            demo.allowed_paths.append(S[k])
+        may_show(S[k])
+
+
+def may_show(folder):
+    """The window may only play and show files from the app's own folders – and from a folder it is told about here."""
+    if folder and str(folder) not in demo.allowed_paths:
+        demo.allowed_paths.append(str(folder))
 
 
 def md_escape(text):
@@ -80,6 +88,13 @@ def step_head(mark, title, sub=""):
     sub = f"<small>{sub}</small>" if sub else ""
     return gr.HTML(f'<div class="sh"><span class="{kind}">{mark}</span><div><b>{title}</b>{sub}</div></div>',
                    elem_classes="shead", padding=False)
+
+
+TYPE_CHIPS = "<div class='chips'>" + "".join(f"<span title='{t}'>{n}</span>" for n, t in (
+    ("📕 Ebooks", "EPUB, Kindle (.mobi .azw .azw3 .prc), FB2"), ("📄 PDF", "with text, or scanned"),
+    ("📝 Documents", "Word, RTF, OpenDocument, text, Markdown"), ("📊 Slides and sheets", "PowerPoint, Excel, CSV, OpenDocument, Jupyter"),
+    ("🌐 Web pages", "HTML, saved Safari and Chrome pages"), ("🖼️ Photos and comics", "JPG, PNG, HEIC, WebP, TIFF, CBZ, CBR"),
+    ("💬 Subtitles", "SRT, VTT"))) + "</div>"
 
 
 def page_head(title, sub=""):
@@ -139,8 +154,8 @@ def open_file(path):
 def folder_row(label, value, visible=True, with_row=False):
     with gr.Row(equal_height=False, elem_classes="folderrow", visible=visible) as row:
         box = gr.Textbox(value=value, label=label, scale=5)
-        pick = gr.Button("Choose…", scale=1, min_width=90)
-        show = gr.Button("📂 Open", scale=1, min_width=80)
+        pick = gr.Button("Choose…", scale=0, min_width=96)
+        show = gr.Button("📂 Open", scale=0, min_width=96)
     pick.click(choose_folder, box, box)
     show.click(open_in_finder, box, None)
     return (box, row) if with_row else box
@@ -196,43 +211,62 @@ def queue_controls(kind, source=None):
     """A live list with buttons for the chosen row and for the whole list."""
     picked = gr.State(None)
     tkind = None if source else kind
-    rows_now = lambda: E.table(tkind, source) or [["", "Nothing in this list yet", "", "", ""]]
+    shown = {"ids": []}   # the jobs behind the numbered rows on screen
+
+    def rows_now():
+        rows = E.table(tkind, source)
+        shown["ids"] = [r[0] for r in rows]
+        return [[str(n), *r[1:]] for n, r in enumerate(rows, 1)] or [["", "Nothing in this list yet", "", "", ""]]
     summ = gr.Markdown(E.summary(kind), elem_classes="qsum") if source is None else None
     tbl = gr.Dataframe(value=rows_now(), headers=HEADERS, interactive=False, wrap=True,
                        column_widths=WIDTHS, max_height=420)
     play_label = "📝 Open" if kind == "markdown" and not source else ("▶ Play / open" if source else "▶ Play")
     with gr.Row(elem_classes="qbar", equal_height=True):
         sel = gr.Markdown(PICK_HINT, elem_classes="qsel")
-        b_play = gr.Button(play_label, size="sm", interactive=False, min_width=80)
-        b_show = gr.Button("📂 Show file", size="sm", interactive=False, min_width=80)
-        b_up = gr.Button("⬆️ Do sooner", size="sm", interactive=False, min_width=80)
-        b_retry = gr.Button("🔁 Try again", size="sm", interactive=False, min_width=80)
-        b_cancel = gr.Button("⏹ Stop this one", size="sm", interactive=False, min_width=80)
-        b_remove = gr.Button("🗑 Remove", size="sm", interactive=False, min_width=80)
+        b_play = gr.Button(play_label, size="sm", visible=False, min_width=80)
+        b_show = gr.Button("📂 Show file", size="sm", visible=False, min_width=80)
+        b_up = gr.Button("⬆️ Do sooner", size="sm", visible=False, min_width=80)
+        b_retry = gr.Button("🔁 Try again", size="sm", visible=False, min_width=80)
+        b_cancel = gr.Button("⏹ Stop this one", size="sm", visible=False, min_width=80)
+        b_remove = gr.Button("🗑 Remove", size="sm", visible=False, min_width=80)
     item_btns = [b_play, b_show, b_up, b_retry, b_cancel, b_remove]
+    chosen = {"id": None}   # the row picked last, so its buttons can follow what happens to it
+
+    def row_buttons():
+        """Only the buttons that make sense for the chosen row: a finished book can be opened, a waiting one moved up …"""
+        j = E.find(chosen["id"]) if chosen["id"] else None
+        state = j["state"] if j else None
+        made = bool(j and j.get("outputs")) and state != "working"
+        return tuple(gr.update(visible=v) for v in (
+            made, made, state == "waiting", state in ("failed", "cancelled", "done"), state in ("waiting", "working"),
+            j is not None and state != "working"))
+
+    def list_buttons():
+        mine = [j["state"] for j in list(E.jobs) if (j["source"] == source if source else j["kind"] == kind)]
+        busy = any(x in ("waiting", "working") for x in mine)
+        return (gr.update(value="▶ Resume" if E.paused[kind] else "⏸ Pause", visible=busy or E.paused[kind]),
+                gr.update(visible=busy), gr.update(visible=any(x in ("done", "failed", "cancelled") for x in mine)))
     player = gr.Audio(type="filepath", label="Listening", visible=False, autoplay=True)
     with gr.Row(elem_classes="qbar listbar"):
-        b_pause = gr.Button("▶ Resume" if E.paused[kind] else "⏸ Pause all", size="sm")
-        b_stopall = gr.Button("⏹ Stop all", size="sm", variant="stop")
-        b_clear = gr.Button("🧹 Clear finished", size="sm")
+        b_pause = gr.Button("⏸ Pause", size="sm", visible=False)
+        b_stopall = gr.Button("⏹ Stop all", size="sm", variant="stop", visible=False)
+        b_clear = gr.Button("🧹 Clear finished", size="sm", visible=False)
         b_folder = gr.Button("📂 Open the folder", size="sm")
 
-    pause_label = lambda: gr.update(value="▶ Resume" if E.paused[kind] else "⏸ Pause all")
-
     def refresh():
-        """Table (+ summary) + the pause button's label – the lists share one pause switch, so it's refreshed too."""
-        if summ is None:
-            return rows_now(), pause_label()
-        return rows_now(), E.summary(kind), pause_label()
+        """The table (+ summary) and the buttons (the lists share one pause switch, so it's refreshed too)."""
+        return (rows_now(),) + ((E.summary(kind),) if summ is not None else ()) + list_buttons() + row_buttons()
 
-    as_tuple = lambda r: r if isinstance(r, tuple) else (r,)
-    outs = [tbl] + ([summ] if summ is not None else []) + [b_pause]
+    outs = [tbl] + ([summ] if summ is not None else []) + [b_pause, b_stopall, b_clear] + item_btns
 
     def on_select(evt: gr.SelectData):
-        jid = (evt.row_value or [None])[0]
+        number, name = [*(evt.row_value or []), "", ""][:2]
+        jid = shown["ids"][int(number) - 1] if str(number).isdigit() and 0 < int(number) <= len(shown["ids"]) else None
         j = E.find(jid) if jid else None
-        ok = gr.update(interactive=bool(j))
-        return (j and jid, f"👉 **{md_escape(j['name'])}**" if j else PICK_HINT) + (ok,) * len(item_btns)
+        if j and not str(name).endswith(j["name"]):   # the list has just changed
+            j = None
+        chosen["id"] = jid if j else None
+        return (j and jid, f"👉 **{md_escape(j['name'])}**" if j else PICK_HINT) + row_buttons()
 
     def act(fn):
         def run(jid):
@@ -245,15 +279,16 @@ def queue_controls(kind, source=None):
 
     def do_remove(jid):
         j = E.find(jid) if jid else None
-        keep = (gr.update(), gr.update()) + (gr.update(),) * len(item_btns)
+        keep = (gr.update(), gr.update())
         if not j:
             gr.Warning("Tap a row in the list first.")
-            return keep + as_tuple(refresh())
+            return keep + refresh()
         if j["state"] == "working":
             gr.Warning("That one is being made right now – press “Stop this one” first.")
-            return keep + as_tuple(refresh())
+            return keep + refresh()
         E.remove(jid)
-        return (None, PICK_HINT) + (gr.update(interactive=False),) * len(item_btns) + as_tuple(refresh())
+        chosen["id"] = None
+        return (None, PICK_HINT) + refresh()
 
     def finished_files(jid):
         j = E.find(jid) if jid else None
@@ -274,6 +309,7 @@ def queue_controls(kind, source=None):
         if not files:
             return gr.update()
         if files[0].lower().endswith(AUDIO_EXT):
+            may_show(Path(files[0]).parent)  # (made before the folder in Settings was changed, perhaps)
             return gr.update(value=files[0], visible=True, label=f"Listening: {j['name']}")
         subprocess.run(["open", files[0]])
         return gr.update()
@@ -305,7 +341,7 @@ def queue_controls(kind, source=None):
     b_up.click(act(E.move_up), picked, outs)
     b_retry.click(act(E.retry), picked, outs)
     b_cancel.click(act(lambda j: E.cancel(j)), picked, outs)
-    b_remove.click(do_remove, picked, [picked, sel] + item_btns + outs)
+    b_remove.click(do_remove, picked, [picked, sel] + outs)
     b_pause.click(pause, b_pause, outs)
     b_stopall.click(stop_all, None, outs)
     b_clear.click(clear, None, outs)
@@ -339,6 +375,7 @@ def load_single(files, progress=gr.Progress()):
     if S.get("auto_clean", True):
         text, rep, _ = C.clean(md, "audiobook", S.get("clean_audio"))
         report = C.summary(rep, lang) + " _Press **Undo clean-up** to get everything back._"
+    text = for_screen(text).replace(EBOOK_MARK, "").lstrip()
     return text, d["title"], d["author"], d["cover"], note, lang, md, report, "", "", None
 
 
@@ -361,7 +398,7 @@ def clean_apply(original, current, opts, lang):
 def clean_undo(original, current):
     if not original:
         raise gr.Error("There's nothing to undo.")
-    return original, "↩️ **Clean-up undone** – the full text is back.", ""
+    return for_screen(original).replace(EBOOK_MARK, "").lstrip(), "↩️ **Clean-up undone** – the full text is back.", ""
 
 
 # ---- find and replace (for words a scan misread the same way all through a book)
@@ -517,7 +554,8 @@ def make_single(text, title, author, cover, lang, en_voice, te_voice, speed, pro
     outputs, status = [], ""
     hidden = gr.update(value=None, visible=False)
     try:
-        yield hidden, "⏳ Getting started…", gr.update(visible=False)
+        stop = gr.update(visible=True)
+        yield hidden, "⏳ Getting started…", gr.update(visible=False), stop
         with E.keep_awake():
             try:
                 for i, (frac, status) in enumerate(E.record(text, title or "My audiobook", lang, voice, speed,
@@ -526,12 +564,13 @@ def make_single(text, title, author, cover, lang, en_voice, te_voice, speed, pro
                     progress(frac, desc=status)
                     _single["pct"] = int(frac * 100)
                     if i % 15 == 0:
-                        yield hidden, f"⏳ {status}", gr.update(visible=False)
+                        yield hidden, f"⏳ {status}", gr.update(visible=False), stop
             except ValueError as e:
                 raise gr.Error(str(e))
         if _stop_single["flag"]:
             yield (gr.update(value=outputs[0], visible=True) if outputs else hidden,
-                   "⏹ Stopped. The part recorded so far was kept.", gr.update(visible=bool(outputs)))
+                   "⏹ Stopped. The part recorded so far was kept." if outputs else "⏹ Stopped.",
+                   gr.update(visible=bool(outputs)), gr.update(visible=False))
             return
         folder = Path(outputs[0]).parent
         n_mp3 = sum(o.endswith(".mp3") for o in outputs)
@@ -539,22 +578,23 @@ def make_single(text, title, author, cover, lang, en_voice, te_voice, speed, pro
             (" + a single **M4B** with chapters" if any(o.endswith(".m4b") for o in outputs) else "")
         _last_folder["path"] = str(folder)
         yield (gr.update(value=outputs[0], visible=True),
-               (f"🎉 **Finished {status.replace('DONE ', '')}!** Saved {what} with a cover in the folder "
+               (f"🎉 **Finished {status.replace('DONE ', '').split(' · ')[0]}!** Saved {what} with a cover in the folder "
                 f"**{folder.name}** (in your audiobook folder).\n\n📱 **For Smart AudioBook Player:** copy the whole "
                 f"**{folder.name}** folder into the player's audiobook folder on your phone, then open the app's "
-                "Library and press **Update**."), gr.update(visible=True))
+                "Library and press **Update**.") + (f"\n\n{status[status.index('⚠️'):]}" if "⚠️" in status else ""),
+               gr.update(visible=True), gr.update(visible=False))
     finally:
         _single.update(busy=False, pct=0)
 
 
 # =================================================== markdown (single)
-def convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=gr.Progress()):
+def convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_auto, sec_words, progress=gr.Progress()):
     if not files:
         raise gr.Error("Please add at least one file first.")
     scan = SCAN_MODES[scan_label]
     layout = layout or "chapters"
     save_settings(scan_mode=scan, md_dir=out_dir, vault_dir=vault_dir, md_clean=bool(do_clean), md_layout=layout,
-                  md_max_words=int(max_words or 0), md_section_words=max(300, int(sec_words or 1500)))
+                  md_max_words=int(max_words or 0), md_section_auto=bool(sec_auto), md_section_words=max(300, int(sec_words or 1500)))
     out_dir = S["vault_dir"] if layout == "sections" else S["md_dir"]
     if len(files) > 1:
         for f in files:
@@ -580,17 +620,12 @@ def convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_word
     import vs_study as ST
     lang = detect_lang(md)
     d = book_details(files[0])
-    note, raw = "", md
-    if do_clean:
-        md, rep, _ = C.clean(md, "study", S.get("clean_study"))
-        note = " · " + C.summary(rep, lang)
-    from vs_readers import book_parts, clean_title
-    pdf = files[0] if files[0].lower().endswith(".pdf") else None
-    folder, out_files, msg = ST.make_pack(md, clean_title(d["title"]), d["author"], out_dir, Path(files[0]).name,
-                                          by_chapter=layout != "single", max_words=int(max_words or 0), lang=lang,
-                                          outline=book_outline(files[0]), layout=layout,
-                                          parts=book_parts(files[0]) if layout == "sections" else None,
-                                          section_words=S["md_section_words"], pdf=pdf, raw=raw)
+    _last_folder["ebook"] = EBOOK_MARK in md
+    from vs_readers import clean_title
+    folder, out_files, msg, md, rep = ST.save_book(files[0], md, clean_title(d["title"]), d["author"], out_dir,
+                                                   Path(files[0]).name, lang, S, layout)
+    note = " · " + C.summary(rep, lang, listening=False) if rep else ""
+    _last_folder["author"] = d["author"]
     _last_folder["md"] = str(folder)
     preview = preview_md(Path(out_files[0]).read_text(encoding="utf-8"))
     if scan_note(info, short=True):
@@ -599,14 +634,42 @@ def convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_word
     return preview, md, [str(f) for f in keep], msg + note
 
 
-def convert_md_ui(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=gr.Progress()):
-    res = convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_words, progress=progress)
+def convert_md_ui(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_auto, sec_words, progress=gr.Progress()):
+    res = convert_md(files, scan_label, out_dir, vault_dir, do_clean, layout, max_words, sec_auto, sec_words, progress=progress)
     return (*res, gr.update(visible=True) if isinstance(res[0], str) else gr.update())
 
 
 PDF_ENGINES = {"Standard – fast, works for almost every PDF": "standard",
                "Docling – best layout for tables and code (slower; downloads about 500 MB the first time)": "docling"}
 PDF_ENGINE_LABEL = {v: k for k, v in PDF_ENGINES.items()}
+
+
+# ============================================================ the AI connection
+def _claude():
+    if str(Path(__file__).parent / "connect") not in sys.path:
+        sys.path.append(str(Path(__file__).parent / "connect"))
+    import claude
+    return claude
+
+
+def connect_view():
+    c = _claude()
+    now = c.status()
+    text = {"connected": "✅ **Claude is connected.** Try asking it: *“List my converted books”* or *“Explain chapter 3 of … in "
+                         "simple words.”*",
+            "off": "Claude isn't connected yet. Press the button, then quit Claude (⌘Q) and open it again.",
+            "no-claude": "Claude's desktop app isn't on this Mac. You can still connect another AI app below."}[now]
+    return (text, gr.update(visible=now == "off"), *c.other_ai())
+
+
+def connect_claude():
+    c = _claude()
+    try:
+        c.add()
+    except (c.Problem, OSError) as e:
+        raise gr.Error(str(e) or "Claude's settings couldn't be changed.")
+    return ("✅ **Connected.** Now quit Claude completely (⌘Q) and open it again. Then ask it: *“List my converted books.”*",
+            gr.update(visible=False))
 
 
 # ================================================================ my files
@@ -1608,33 +1671,51 @@ HELP = [
      "50 minutes is read at a time – for longer texts, <b>📖 Make it an audiobook</b> sends the text to "
      "<i>One book</i>."),
     ("📚", "Make lots of audiobooks", "<b>Many books</b> → drop in all the files → <b>Add these books to the list</b>. "
-     "English and Telugu can be mixed; each gets the right voice. Tap a row to play it, stop it, retry it, move it up "
-     "or show the file."),
+     "English and Telugu can be mixed; each gets the right voice. Tap a row and the buttons for it appear: play, stop, try "
+     "again, move up, show the file. If a sentence can't be read aloud, the book still gets finished and the sentence is listed in "
+     "<i>Not read aloud.txt</i>."),
     ("🔎", "Fix a word everywhere", "Scans sometimes misread the same word all through a book. On <b>One book</b>, open "
-     "<b>Find and replace</b>, press <b>Count</b> to see where it is, then <b>Replace all</b>. <b>Undo replace</b> "
-     "puts it back."),
+     "<b>Find and replace</b> and type the word: you see how often it's there, and where. Then press <b>Replace all</b>; "
+     "<b>Undo replace</b> puts it back."),
     ("📑", "Chapters", "Tick <b>A separate MP3 for each chapter</b> (on <i>One book</i> or in <i>Settings</i>) to get "
      "a folder with <i>01 - Chapter One.mp3, 02 - …</i> – great for long books. Press <b>Show chapters</b> under the "
      "text to see them first. Lines starting with <b>#</b> are chapter titles – add or remove a <b>#</b> to change "
      "them."),
-    ("📄", "Which files work?", "EPUB, PDF, Word (.docx/.doc), RTF, OpenDocument (.odt), web pages (.html), TXT and "
-     "Markdown – in English or Telugu. <b>Photos and scanned pages work too</b>: English uses Apple's fast scanner, "
+    ("📄", "Which files work?", "<b>Ebooks:</b> EPUB, Kindle (.mobi, .azw, .azw3, .prc) and FB2. <b>Documents:</b> PDF, Word, RTF, "
+     "OpenDocument, TXT and Markdown. <b>Slides and sheets:</b> PowerPoint, Excel, CSV, OpenDocument. <b>Web pages:</b> HTML and "
+     "pages saved from Safari or Chrome. <b>Also:</b> comics (.cbz, .cbr), subtitles (.srt, .vtt) and Jupyter notebooks. "
+     "Books locked by a shop (DRM) can't be read, and the app never unlocks them. "
+     "<b>Photos and scanned pages work too</b>: English uses Apple's fast scanner, "
      "Telugu uses IndicOCR (by Bodhan AI &amp; AI4Bharat), which takes several seconds a page and has to be downloaded "
      "once – see <i>Settings</i> → <i>Hugging Face sign-in</i>."),
     ("📜", "Old Telugu PDFs", "PDFs made with old non-Unicode fonts (the text comes out as gibberish) are spotted "
      "automatically and re-read by scanning. If one still looks wrong, choose <b>Always scan every page</b> under "
      "<i>Scanning</i>."),
-    ("📝", "PDF → Markdown", "One file shows the result straight away; several files are done one by one. Open the "
+    ("🔌", "Let your AI read your books", "On <b>Books → Markdown</b>, press <b>Connect Claude</b> once, then quit Claude and open it "
+     "again. Now you can say <i>“List my converted books”</i>, <i>“Explain section 3.2 of my evidence book”</i> or <i>“Where do my "
+     "books talk about burden of proof?”</i> Claude reads only the small part it needs. Other AI apps that support MCP can use the "
+     "same connection – copy the settings from <b>Connect another AI app</b>."),
+    ("🧹", "What does Polish take out?", "Page numbers, lines repeated at the top of every page and website lines are removed. The cover, "
+     "copyright and contents pages, adverts and the index are moved into one <b>Left out</b> note in the book's folder, so you can "
+     "still look at them. The contents note checks that every word of the chapters was saved. Tables, formulas, code, footnotes and figure captions stay."),
+    ("📝", "Books → Markdown", "One file shows the result straight away; several files are done one by one. Open the "
      "Markdown in Obsidian, Notion, Typora or any text editor. You get one file per chapter plus a contents file; "
      "each file starts with a small details block (book, author, chapter, pages, words), footnotes become proper "
      "notes, captions stay as one short line and page numbers stay as hidden markers. In <i>My files</i>, "
      "<b>Make audiobook</b> on a contents file reads the whole book."),
-    ("📑", "Small study sections", "For big books (law, medicine, science): on <b>PDF → Markdown</b> choose <b>Small "
-     "sections</b>. The book becomes parts › chapters › small files of about 1,500 words, each with a line saying where "
+    ("📑", "Small study sections", "For big books (law, medicine, science): on <b>Books → Markdown</b> choose <b>Small "
+     "sections</b>. The book becomes parts › chapters › small files, one topic in each (<b>Auto size</b>; untick it to choose the number of words), each with a line saying where "
      "it belongs and search words such as <i>s.302</i>. Open the <b>Study books</b> folder in Obsidian as a vault, or "
      "give Claude just the file you need – far fewer tokens than the whole book."),
+    ("🧭", "Which file has my topic?", "Every converted book has a small file called <b>00 - Where is what</b>. It lists every "
+     "chapter and topic, with the file it is in. Give an AI that one file first and it knows which small file to open. With "
+     "<b>Connect Claude</b> you don't need to give it anything: just ask. Books you converted before version 2.0 have to be "
+     "converted once more to get it."),
+    ("🎨", "Dark mode and colours", "The window is dark by default; switch to light, or let it follow your Mac, in <i>Settings</i> → "
+     "<b>Dark mode and colours</b>. A big update brings a new set of colours, and the logo changes with it. Like one best? Keep it there."),
     ("📂", "Auto folder", "Turn it on, then copy files into the watched folder in Finder. AK Book Works makes Markdown "
-     "and/or audiobooks in the results folder by itself and moves the originals into a <i>Done</i> folder. Tick "
+     "and/or audiobooks in the results folder by itself. An original moves into the <i>Done</i> folder only when everything from it "
+     "is finished, or into <i>Not converted</i> if something went wrong. Tick "
      "<b>Keep working when AK Book Works is closed</b> and it carries on even when the app isn't open."),
     ("✨", "Clean-up", "Page numbers, running headers, the contents and copyright pages, the index, footnote numbers, "
      "web links, captions and scanning junk are removed for you. Open <b>Clean-up</b> on <i>One book</i> to preview "
@@ -1655,9 +1736,13 @@ HELP = [
      "Telugu voices: <b>indic-tiny-tts-telugu</b> by Sulabh Katiyar, trained on the <b>Rasa</b> dataset by AI4Bharat "
      "(both CC BY 4.0). Telugu scanner: <b>Built with IndicOCR from Bodhan AI / AI4Bharat.</b> The full list is in "
      "CREDITS.md on the project's page."),
-    ("🔒", "Is anything uploaded?", "No. Everything happens on this Mac. Press <b>Quit AK Book Works</b> at the bottom "
+    ("🔒", "Is anything uploaded?", "No. Everything happens on this Mac. (If you connect an AI, the parts it asks for go to that "
+     "AI.) Press <b>Quit AK Book Works</b> at the bottom "
      "to close; anything unfinished starts again next time you open it."),
 ]
+_FIRST = ("Books → Markdown", "Let your AI read your books", "Which file has my topic?", "Small study sections",
+          "What does Polish take out?")
+HELP.sort(key=lambda h: _FIRST.index(h[1]) if h[1] in _FIRST else len(_FIRST))
 
 
 # ====================================================================== UI
@@ -1665,14 +1750,12 @@ CSS = """
 /* ---- Instant read player */
 #iplayerbox {padding: 0 !important; background: transparent !important; border: none !important;}
 #akbp {display: flex; align-items: center; gap: 10px; padding: 14px 16px; margin: 6px 0 2px; border-radius: 18px;
-  background: linear-gradient(120deg, #14174a 0%, #33299a 58%, #7048e8 100%); color: #fff;
-  box-shadow: 0 10px 26px rgba(45, 40, 140, .25);}
+  background: var(--akb-deep); color: #fff;}
 #akbp button {border: none; cursor: pointer; border-radius: 999px; font-weight: 700; color: #fff;
   background: rgba(255,255,255,.14); padding: 8px 10px; min-width: 46px; font-size: 13px; transition: background .15s;}
 #akbp button:hover {background: rgba(255,255,255,.26);}
-#akbp #akbp-pp {width: 54px; height: 54px; min-width: 54px; font-size: 20px; color: #1d1f5e; background: var(--akb-gold);
-  box-shadow: 0 6px 16px rgba(242,178,76,.45);}
-#akbp #akbp-pp:hover {background: #f5c66b;}
+#akbp #akbp-pp {width: 54px; height: 54px; min-width: 54px; font-size: 20px; color: var(--akb-ink); background: var(--akb-gold);}
+#akbp #akbp-pp:hover {filter: brightness(1.08);}
 #akbp-mid {flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px;}
 #akbp-bar {position: relative; height: 10px; border-radius: 999px; background: rgba(255,255,255,.16); cursor: pointer;
   overflow: hidden;}
@@ -1691,63 +1774,53 @@ CSS = """
 .ivoicehead {font-weight: 700; font-size: 13.5px; color: var(--akb-muted); padding: 10px 2px 0; margin-top: 4px;
   border-top: 1px dashed var(--akb-line);}
 #istatus {min-height: 0 !important;}
-:root {--akb-ink: #14174a; --akb-indigo: #4338b8; --akb-violet: #7048e8; --akb-gold: #f2b24c; --akb-card: #ffffff;
-       --akb-soft: #f4f2fd; --akb-line: rgba(76, 64, 190, .14); --akb-muted: #5b5e7e;
-       --akb-shadow: 0 1px 2px rgba(24, 20, 80, .05), 0 8px 24px rgba(40, 32, 120, .08);
-       --akb-head: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;}
-.dark {--akb-card: #171a32; --akb-soft: #20233f; --akb-line: rgba(150, 140, 255, .16); --akb-muted: #a6a9c8;
-       --akb-shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px rgba(0, 0, 0, .40);}
-.gradio-container > .main {max-width: 1140px !important;}  /* all the tabs fit on one row */
-.gradio-container {max-width: 1140px !important; margin: auto !important; overflow-x: clip !important; overflow-y: visible !important;
-  background: radial-gradient(1100px 460px at 8% -8%, rgba(112,72,232,.10), transparent 60%),
-              radial-gradient(900px 380px at 108% 0%, rgba(242,178,76,.10), transparent 60%) !important;}
-.dark .gradio-container {background: radial-gradient(1100px 520px at 8% -10%, rgba(112,72,232,.16), transparent 60%),
-              radial-gradient(900px 420px at 108% 0%, rgba(242,178,76,.07), transparent 60%) !important;}
-::selection {background: rgba(112, 72, 232, .24);}
+:root {--akb-head: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;}
+.gradio-container > .main {width: 100% !important; max-width: 1440px !important;}
+.gradio-container {width: 100% !important; max-width: 1440px !important; margin: auto !important; overflow-x: clip !important; overflow-y: visible !important;
+  background: var(--akb-page) !important;}
+::selection {background: rgba(var(--akb-b), .24);}
 ::-webkit-scrollbar {width: 10px; height: 10px;}
-::-webkit-scrollbar-thumb {background: rgba(112, 72, 232, .28); border-radius: 10px; border: 2px solid transparent;
+::-webkit-scrollbar-thumb {background: rgba(var(--akb-b), .28); border-radius: 10px; border: 2px solid transparent;
   background-clip: content-box;}
 ::-webkit-scrollbar-track {background: transparent;}
-/* ---- top bar: logo, name and the live status button */
+/* ---- top bar: logo, name and the live status button on a coloured banner */
 #topbar {position: relative; overflow: hidden; align-items: center !important; flex-wrap: nowrap !important;
-  gap: 14px !important; padding: 12px 18px !important; margin: 4px 0 6px !important; border-radius: 18px !important;
-  background: linear-gradient(120deg, #14174a 0%, #33299a 52%, #7048e8 100%) !important; border: none !important;
-  box-shadow: 0 12px 34px rgba(40, 30, 140, .30), inset 0 1px 0 rgba(255, 255, 255, .12) !important;}
-#topbar::before {content: ""; position: absolute; left: -60px; top: -120px; width: 320px; height: 300px; border-radius: 50%;
-  background: radial-gradient(circle, rgba(130, 120, 255, .35), transparent 70%); pointer-events: none;}
-#topbar::after {content: ""; position: absolute; right: 70px; top: 0; bottom: 0; width: 360px; pointer-events: none;
-  background: radial-gradient(closest-side, rgba(242,178,76,.32), transparent), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='120'%3E%3Cg fill='white'%3E%3Crect x='6' y='53' width='7' height='14' rx='3.5'/%3E%3Crect x='21' y='45' width='7' height='30' rx='3.5'/%3E%3Crect x='36' y='49' width='7' height='22' rx='3.5'/%3E%3Crect x='51' y='36' width='7' height='48' rx='3.5'/%3E%3Crect x='66' y='43' width='7' height='34' rx='3.5'/%3E%3Crect x='81' y='25' width='7' height='70' rx='3.5'/%3E%3Crect x='96' y='34' width='7' height='52' rx='3.5'/%3E%3Crect x='111' y='15' width='7' height='90' rx='3.5'/%3E%3Crect x='126' y='28' width='7' height='64' rx='3.5'/%3E%3Crect x='141' y='40' width='7' height='40' rx='3.5'/%3E%3Crect x='156' y='21' width='7' height='78' rx='3.5'/%3E%3Crect x='171' y='32' width='7' height='56' rx='3.5'/%3E%3Crect x='186' y='10' width='7' height='100' rx='3.5'/%3E%3Crect x='201' y='24' width='7' height='72' rx='3.5'/%3E%3Crect x='216' y='38' width='7' height='44' rx='3.5'/%3E%3Crect x='231' y='18' width='7' height='84' rx='3.5'/%3E%3Crect x='246' y='31' width='7' height='58' rx='3.5'/%3E%3Crect x='261' y='42' width='7' height='36' rx='3.5'/%3E%3Crect x='276' y='29' width='7' height='62' rx='3.5'/%3E%3Crect x='291' y='46' width='7' height='28' rx='3.5'/%3E%3Crect x='306' y='37' width='7' height='46' rx='3.5'/%3E%3Crect x='321' y='48' width='7' height='24' rx='3.5'/%3E%3Crect x='336' y='51' width='7' height='18' rx='3.5'/%3E%3Crect x='351' y='54' width='7' height='12' rx='3.5'/%3E%3C/g%3E%3C/svg%3E") center / 360px 120px no-repeat;
-  opacity: .22; -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent);}
+  gap: 14px !important; padding: 11px 18px !important; margin: 4px 0 6px !important; border-radius: 18px !important;
+  background: var(--akb-deep) !important; border: none !important; box-shadow: none !important;}
+#topbar::after {content: ""; position: absolute; right: 90px; top: 0; bottom: 0; width: 720px; max-width: 55%; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='120'%3E%3Cg fill='white'%3E%3Crect x='6' y='53' width='7' height='14' rx='3.5'/%3E%3Crect x='21' y='45' width='7' height='30' rx='3.5'/%3E%3Crect x='36' y='49' width='7' height='22' rx='3.5'/%3E%3Crect x='51' y='36' width='7' height='48' rx='3.5'/%3E%3Crect x='66' y='43' width='7' height='34' rx='3.5'/%3E%3Crect x='81' y='25' width='7' height='70' rx='3.5'/%3E%3Crect x='96' y='34' width='7' height='52' rx='3.5'/%3E%3Crect x='111' y='15' width='7' height='90' rx='3.5'/%3E%3Crect x='126' y='28' width='7' height='64' rx='3.5'/%3E%3Crect x='141' y='40' width='7' height='40' rx='3.5'/%3E%3Crect x='156' y='21' width='7' height='78' rx='3.5'/%3E%3Crect x='171' y='32' width='7' height='56' rx='3.5'/%3E%3Crect x='186' y='10' width='7' height='100' rx='3.5'/%3E%3Crect x='201' y='24' width='7' height='72' rx='3.5'/%3E%3Crect x='216' y='38' width='7' height='44' rx='3.5'/%3E%3Crect x='231' y='18' width='7' height='84' rx='3.5'/%3E%3Crect x='246' y='31' width='7' height='58' rx='3.5'/%3E%3Crect x='261' y='42' width='7' height='36' rx='3.5'/%3E%3Crect x='276' y='29' width='7' height='62' rx='3.5'/%3E%3Crect x='291' y='46' width='7' height='28' rx='3.5'/%3E%3Crect x='306' y='37' width='7' height='46' rx='3.5'/%3E%3Crect x='321' y='48' width='7' height='24' rx='3.5'/%3E%3Crect x='336' y='51' width='7' height='18' rx='3.5'/%3E%3Crect x='351' y='54' width='7' height='12' rx='3.5'/%3E%3C/g%3E%3C/svg%3E") center / 360px 120px repeat-x;
+  opacity: .10; -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 30%, #000 70%, transparent);}
 #topbar > div, #topbar .block, #topbar .html-container, #topbar .prose {background: transparent !important;
   border: none !important; box-shadow: none !important; padding: 0 !important;}
 #hero {display: flex; gap: 14px; align-items: center; color: #fff; position: relative; z-index: 1;}
-#hero img {width: 62px; height: 62px; margin: -4px -2px -4px -6px; object-fit: contain;}
-#hero h1 {font-size: 1.55rem; line-height: 1.2; margin: 0; color: #fff !important; letter-spacing: -.01em; font-family: var(--akb-head);
+#hero img {width: 60px; height: 60px; margin: -4px -2px -4px -6px; object-fit: contain;}
+#hero h1 {font-size: 1.5rem; line-height: 1.2; margin: 0; color: #fff !important; letter-spacing: -.01em; font-family: var(--akb-head);
   display: flex; align-items: center; gap: 10px;}
-#hero .ver {font-size: .72rem; font-weight: 700; padding: 2px 9px; border-radius: 999px; color: #2a1d00; letter-spacing: .02em;
-  background: linear-gradient(180deg, #ffd88a, #f2b24c); box-shadow: 0 2px 8px rgba(242, 178, 76, .35); font-family: var(--font);}
-#hero p {font-size: .9rem; margin: 3px 0 0; color: rgba(255,255,255,.84) !important;}
+#hero .ver {font-size: .72rem; font-weight: 700; padding: 2px 9px; border-radius: 999px; color: #2b1206; letter-spacing: .02em;
+  background: var(--akb-gold); font-family: var(--font);}
+#hero p {font-size: .9rem; margin: 3px 0 0; color: rgba(255,255,255,.86) !important;}
 #statusbtn {position: relative; z-index: 1; flex: none !important; width: auto !important; max-width: 46%;
-  background: rgba(255,255,255,.13) !important; border: 1px solid rgba(255,255,255,.30) !important; color: #fff !important;
+  background: rgba(0,0,0,.24) !important; border: 1px solid rgba(255,255,255,.30) !important; color: #fff !important;
   border-radius: 999px !important; font-weight: 600 !important; padding: 9px 18px !important; box-shadow: none !important;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; backdrop-filter: blur(6px);}
-#statusbtn:hover {background: rgba(255,255,255,.24) !important;}
-/* ---- tabs: pills that stay at the top while you scroll */
-#maintabs > .tab-wrapper {position: sticky; top: 0; z-index: 200; padding: 6px 0 4px !important;
-  background: transparent !important; border: none !important;}
-#maintabs > .tab-wrapper > .tab-container:not(.visually-hidden) {gap: 4px !important; border: 1px solid var(--akb-line) !important;
-  padding: 5px !important; border-radius: 16px !important; box-shadow: var(--akb-shadow);
-  background: color-mix(in srgb, var(--akb-card) 88%, transparent) !important; backdrop-filter: blur(10px);}
-button[role="tab"] {border-radius: 12px !important; border: none !important; padding: 8px 14px !important;
-  font-weight: 600 !important; transition: background .15s, color .15s;}
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+#statusbtn:hover {background: rgba(0,0,0,.38) !important;}
+/* ---- tabs: pills along the top that stay there while you scroll */
+#maintabs > .tab-wrapper {position: sticky; top: 0; z-index: 200; height: auto !important; padding: 6px 0 8px !important;
+  background: var(--akb-page) !important; border: none !important;}
+#maintabs > .tab-wrapper > .tab-container:not(.visually-hidden) {gap: 4px !important; height: auto !important; flex-wrap: wrap !important;
+  overflow: visible !important; border: 1px solid var(--akb-line) !important; padding: 5px !important; border-radius: 16px !important;
+  box-shadow: var(--akb-shadow); background: var(--akb-side) !important;}
+#maintabs > .tab-wrapper > .tab-container::after {display: none !important;}
+#maintabs > .tab-wrapper > .tab-container:not(.visually-hidden) > button {flex: 1 1 auto; justify-content: center; height: auto !important;}
+button[role="tab"] {border-radius: 12px !important; border: none !important; padding: 9px 14px !important;
+  font-weight: 600 !important; color: var(--akb-text) !important; transition: background .15s, color .15s;}
 button[role="tab"]:hover {background: var(--akb-soft) !important;}
-button[role="tab"][aria-selected="true"] {background: linear-gradient(135deg, var(--akb-indigo), var(--akb-violet)) !important;
-  color: #fff !important; box-shadow: 0 4px 14px rgba(80, 60, 200, .32), inset 0 1px 0 rgba(255, 255, 255, .18);}
+button[role="tab"][aria-selected="true"] {background: var(--akb-main) !important; color: #fff !important; box-shadow: none !important;}
 button[role="tab"][aria-selected="true"]::after {display: none !important;}
 /* ---- cards */
 .step {border-radius: 20px !important; padding: 12px 10px 10px !important; border: 1px solid var(--akb-line) !important;
   box-shadow: var(--akb-shadow) !important; background: var(--akb-card) !important; margin-bottom: 14px !important;}
-.dark .step:not(.step .step) {background: linear-gradient(180deg, rgba(255, 255, 255, .03), transparent 140px), var(--akb-card) !important;}
 .step .step {border: none !important; box-shadow: none !important; padding: 0 !important; margin: 0 !important;
   background: transparent !important; border-radius: 0 !important;}
 .step > .styler, .step .step > .styler {background: transparent !important; gap: 10px !important;}
@@ -1755,8 +1828,8 @@ button[role="tab"][aria-selected="true"]::after {display: none !important;}
 .shead {padding: 2px 6px 2px !important;}
 .sh {display: flex; gap: 12px; align-items: flex-start;}
 .sh .n {flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700;
-  font-size: .95rem; color: #fff; background: linear-gradient(135deg, var(--akb-indigo), var(--akb-violet));
-  box-shadow: 0 0 0 3px rgba(242, 178, 76, .28), 0 3px 10px rgba(80, 60, 200, .30); font-family: var(--akb-head);}
+  font-size: .95rem; color: #fff; background: var(--akb-main);
+  font-family: var(--akb-head);}
 .sh .n.icon {background: var(--akb-soft); box-shadow: none; border: 1px solid var(--akb-line); font-size: 1rem;}
 .sh > div > b {display: block; font-size: 1.1rem; line-height: 30px; font-family: var(--akb-head);}
 .sh code {font-size: .85em; padding: 0 5px; border-radius: 6px; background: var(--akb-soft);}
@@ -1765,14 +1838,14 @@ button[role="tab"][aria-selected="true"]::after {display: none !important;}
 .ph h2 {font-size: 1.35rem; margin: 6px 0 2px; letter-spacing: -.01em; font-family: var(--akb-head);}
 .ph p {color: var(--akb-muted); margin: 0 0 6px; font-size: .95rem; line-height: 1.5;}
 /* ---- buttons */
-button.primary, .big-btn {background: linear-gradient(135deg, var(--akb-indigo), var(--akb-violet)) !important; color: #fff !important;
-  border: none !important; box-shadow: 0 6px 18px rgba(80, 60, 200, .28), inset 0 1px 0 rgba(255, 255, 255, .18) !important;
+button.primary, .big-btn {background: var(--akb-main) !important; color: #fff !important;
+  border: none !important; box-shadow: none !important;
   transition: filter .15s, transform .1s;}
 button.primary:hover, .big-btn:hover {filter: brightness(1.12);}
 button.primary:active, .big-btn:active, button.secondary:active {transform: translateY(1px);}
 .big-btn {font-size: 1.12rem !important; min-height: 54px !important; border-radius: 14px !important;}
 button.secondary {background: var(--akb-soft) !important; border: 1px solid var(--akb-line) !important; box-shadow: none !important;}
-button.secondary:hover {background: rgba(112, 72, 232, .13) !important;}
+button.secondary:hover {background: rgba(var(--akb-b), .13) !important;}
 button.stop {background: rgba(220, 38, 38, .07) !important; color: #b42318 !important; border: 1px solid rgba(220, 38, 38, .28) !important;
   box-shadow: none !important;}
 button.stop:hover {background: rgba(220, 38, 38, .14) !important;}
@@ -1780,20 +1853,20 @@ button.stop:hover {background: rgba(220, 38, 38, .14) !important;}
 button:disabled, button[disabled] {opacity: .42 !important; cursor: not-allowed !important; filter: none !important;}
 /* ---- inputs and drop zones */
 textarea {font-size: 1.02rem !important; line-height: 1.6 !important;}
-textarea:focus, input:focus {box-shadow: 0 0 0 3px rgba(112, 72, 232, .22) !important;}
+textarea:focus, input:focus {box-shadow: 0 0 0 3px rgba(var(--akb-b), .22) !important;}
 .file-preview-holder, [data-testid="file-upload"], .upload-container {border-radius: 16px !important;}
 .block:has(> button.upload-container), .block:has(> div > button.upload-container) {border: none !important; background: transparent !important;}
-button.upload-container {border: 2px dashed rgba(112, 72, 232, .42) !important; border-radius: 16px !important;
-  background: rgba(112, 72, 232, .04) !important;}
-button.upload-container:hover {background: rgba(112, 72, 232, .10) !important;}
+button.upload-container {border: 2px dashed rgba(var(--akb-b), .42) !important; border-radius: 16px !important;
+  background: rgba(var(--akb-b), .04) !important;}
+button.upload-container:hover {background: rgba(var(--akb-b), .10) !important;}
 .block:has(.upload-container) {border: none !important; background: transparent !important;}
 .block:has(> .empty), .block:has(audio), .block:has(img) {border: 1px solid var(--akb-line) !important; border-radius: 14px !important;}
 .mdpreview {max-height: 460px; overflow-y: auto; border: 1px solid var(--akb-line); border-radius: 14px; padding: 10px 18px !important;}
 #ver {opacity: .6; font-size: .85rem; text-align: center;}
 /* ---- notes: a soft card that only shows when there is something to say */
 .notecard.block:has(.md > *) {border-radius: 14px !important; padding: 10px 16px !important; margin-top: 2px;
-  background: linear-gradient(135deg, rgba(242,178,76,.10), rgba(112,72,232,.06)) !important;
-  border: 1px solid var(--akb-line) !important; border-left: 5px solid var(--akb-gold) !important;}
+  background: rgba(var(--akb-a), .09) !important;
+  border: 1px solid rgba(var(--akb-a), .28) !important;}
 .notecard ul {margin: 6px 0 2px 0 !important; padding-left: 4px !important; list-style: none !important;}
 .notecard li {margin: 3px 0 !important; line-height: 1.5;}
 .notecard em {opacity: .78;}
@@ -1824,7 +1897,7 @@ button.upload-container:hover {background: rgba(112, 72, 232, .10) !important;}
 .folderrow > button {flex: 0 0 auto !important; height: 42px !important; min-height: 42px !important;
   margin-bottom: 4px !important; border-radius: 12px !important;}
 /* ---- settings: the save button stays in view */
-#savebar {position: sticky; bottom: 14px; z-index: 150; box-shadow: 0 12px 32px rgba(60, 50, 170, .35) !important;}
+#savebar {position: sticky; bottom: 14px; z-index: 150;}
 /* ---- help */
 .helpgrid {display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px;}
 .helpcard {background: var(--akb-card); border: 1px solid var(--akb-line); border-radius: 16px; padding: 14px 16px;
@@ -1833,7 +1906,8 @@ button.upload-container:hover {background: rgba(112, 72, 232, .10) !important;}
 .helpcard p {margin: 0; font-size: .93rem; line-height: 1.55;}
 /* ---- bottom bar */
 #footer {justify-content: center; gap: 8px; margin-top: 10px;}
-#footer button {flex: 0 1 220px !important;}
+#footer button {flex: 0 1 220px !important; background: transparent !important;}
+.foldersbar {margin: 0 0 12px !important;}
 footer {display: none !important;}
 /* ---- 1.6: quieter labels, outlined choices, softer drop zones */
 span[data-testid="block-info"] {background: transparent !important; color: var(--akb-muted) !important; box-shadow: none !important;
@@ -1844,58 +1918,165 @@ span[data-testid="block-info"] {background: transparent !important; color: var(-
 fieldset .wrap > label {background: transparent !important; border: 1px solid var(--akb-line) !important;
   border-radius: 10px !important; box-shadow: none !important; transition: background .15s, border-color .15s;}
 fieldset .wrap > label:hover {background: var(--akb-soft) !important;}
-fieldset .wrap > label.selected {background: rgba(112, 72, 232, .13) !important; border-color: rgba(112, 72, 232, .6) !important;}
+fieldset .wrap > label.selected {background: rgba(var(--akb-b), .13) !important; border-color: rgba(var(--akb-b), .6) !important;}
 fieldset .wrap > label.selected, fieldset .wrap > label.selected span {color: var(--body-text-color) !important;}
 .stackradio .wrap {flex-direction: column !important; gap: 6px !important;}
 .stackradio .wrap label {width: 100% !important; justify-content: flex-start !important; padding: 9px 12px !important;}
 .hint {padding: 0 4px !important;}
 .hint p {color: var(--akb-muted) !important; font-size: .88rem !important; margin: 0 !important;}
-.linkbtn {align-self: flex-start; background: transparent !important; border: 1px dashed rgba(112, 72, 232, .45) !important;
+.linkbtn {align-self: flex-start; background: transparent !important; border: 1px dashed rgba(var(--akb-b), .45) !important;
   box-shadow: none !important; margin: 2px 4px 4px !important; width: auto !important; flex: none !important;}
-.linkbtn:hover {background: rgba(112, 72, 232, .08) !important;}
+.linkbtn:hover {background: rgba(var(--akb-b), .08) !important;}
 .virtual-row, .virtual-row *, .header-cell, .header-cell * {font-family: var(--font) !important;}
 .ph h2 {font-size: 1.28rem !important;}
+.chips {display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 2px 4px;}
+.chips span {font-size: .78rem; font-weight: 600; line-height: 1; padding: 6px 10px; border-radius: 999px; cursor: default;
+  color: var(--akb-muted); background: var(--akb-soft); border: 1px solid var(--akb-line);}
+/* ---- 2.0: separate, rounded buttons inside cards, and less of everything */
+html {scrollbar-gutter: stable;}
+#lookcss {display: none !important;}
+.step button.sm, .step button.lg {border-radius: 11px !important;}
+.step .row {gap: 8px !important;}
+.step .row:has(> button) {padding: 0 6px 4px !important;}
+.step > .styler > button.sm {width: auto !important; align-self: flex-start; margin: 0 6px 4px !important; padding-left: 16px; padding-right: 16px;}
+.step > .styler > button.big-btn, .step > .styler > button#clipbtn {width: calc(100% - 12px) !important; margin: 0 6px 4px !important;}
+.foldersbar button {min-width: 0 !important; width: auto !important; padding: 7px 13px !important; border-radius: 11px !important;}
+.phead {padding-top: 0 !important;}
+button.upload-container .wrap {padding-top: 26px !important; font-size: 0 !important; color: rgba(var(--akb-b), .75) !important;}  /* its label says it */
+button.upload-container .or {display: none !important;}
+button.upload-container .icon-wrap {width: 34px !important; height: 34px !important; margin: 0 !important;}
+.prose table, .prose tr, .prose th, .prose td {border-color: var(--akb-line) !important;}
+.mdpreview .mdpreview, .mdpreview > .prose {border: none !important; padding: 0 !important; max-height: none !important;}
+@media (max-width: 1040px) {#hero p {display: none;} #hero img {width: 46px; height: 46px;}
+  #maintabs > .tab-wrapper > .tab-container:not(.visually-hidden) > button {flex: 0 1 auto; padding: 8px 11px !important;}}
 """
-THEME = gr.themes.Soft(primary_hue="indigo", secondary_hue="amber", neutral_hue="slate", radius_size="lg",
+THEME = gr.themes.Soft(primary_hue="teal", secondary_hue="amber", neutral_hue="zinc", radius_size="lg",
                        font=[gr.themes.Font("-apple-system"), gr.themes.Font("system-ui"), gr.themes.Font("sans-serif")],
                        font_mono=[gr.themes.Font("ui-monospace"), gr.themes.Font("Menlo"), gr.themes.Font("monospace")]).set(
-    button_primary_background_fill="linear-gradient(135deg, #4338b8, #7048e8)",
-    button_primary_background_fill_hover="linear-gradient(135deg, #5047cc, #7f5af0)",
-    body_background_fill="#f7f6fc",
-    body_background_fill_dark="#0c0e20",
-    background_fill_primary_dark="#13152b",
-    background_fill_secondary_dark="#101226",
-    block_background_fill_dark="#171a32",
-    input_background_fill_dark="#1c1f3a",
-    border_color_primary_dark="rgba(150, 140, 255, .18)",
-    slider_color="#7048e8",
-    slider_color_dark="#8a6cf0",
-    button_primary_text_color="white",
-    block_title_text_weight="600",
-    block_label_text_weight="600",
-)
+    button_primary_text_color="white", block_title_text_weight="600", block_label_text_weight="600")
+
+
+def set_mode(mode):
+    """Dark, light, or the same as the Mac – remembered, and used for the window's title bar too."""
+    E.save_settings(mode=mode)
+    B.set_window_mode(mode)
+
+
+def page_colour():
+    """The page behind everything, so the window doesn't flash while it opens."""
+    light, dark = look.SETS[look.chosen(B.VERSION, S.get("look"))][4:6]
+    return light if S.get("mode") == "light" else dark
+
+
+def colours():
+    """This version's colours (each update brings its own, see look.py), or the set picked in Settings."""
+    css = look.css(look.chosen(B.VERSION, S.get("look")), B.VERSION)
+    return "<style>" + css.replace("; ", " !important; ").replace(";}", " !important;}") + "</style>"   # over the start-up colours
+
 
 with gr.Blocks(title=B.APP_NAME) as demo:
     def hero_html():
         return (f"""<div id="hero"><img src="{B.logo_data_uri()}" alt="logo"><div class="txt">"""
                 f"""<h1>{B.APP_NAME} <span class="ver">v{B.VERSION}</span></h1>"""
-                "<p>Audiobooks and tidy Markdown from your books – English &amp; తెలుగు, all on your Mac.</p>"
+                "<p>Your books as clean Markdown for your AI, and as audiobooks – English &amp; తెలుగు, all on your Mac.</p>"
                 "</div></div>")
 
     with gr.Row(elem_id="topbar", equal_height=True):
         hero = gr.HTML(hero_html(), padding=False, scale=1)
         status_btn = gr.Button(status_text(), elem_id="statusbtn", scale=0)
+    look_css = gr.HTML(colours(), padding=False, elem_id="lookcss")
     refreshers = []
 
     with gr.Tabs(elem_id="maintabs", overflow_behavior="wrap") as tabs:
+        # ---------------------------------------------------------- markdown
+        with gr.Tab("📝 Books → Markdown", id="md"):
+            page_head("Any book → clean Markdown, chapter by chapter", "Ebooks, PDFs, scans and documents become small, "
+                      "tidy files that your AI can read and you can open in Obsidian. The clutter goes; the topics stay.")
+            with gr.Row(equal_height=False):
+                with gr.Column(scale=3, min_width=420):
+                    with gr.Group(elem_classes="step"):
+                        step_head(1, "Add your books", "English or తెలుగు. Add one, or many at once.")
+                        d_files = gr.File(label="Drag books here, or click to choose", file_count="multiple",
+                                          file_types=ALL_TYPES, type="filepath", height=150)
+                        gr.HTML(TYPE_CHIPS)
+                        d_go = gr.Button("📝 Convert to Markdown", variant="primary", elem_classes="big-btn")
+                        d_note = gr.Markdown(elem_classes="notecard")
+                    with gr.Group(elem_classes="step"):
+                        d_dir, d_dir_row = folder_row("Save Markdown files to", S["md_dir"], visible=S.get("md_layout") != "sections",
+                                                      with_row=True)
+                        with gr.Column(visible=S.get("md_layout") == "sections") as d_vault_col:
+                            d_vault = folder_row("Save study books to (open this folder in Obsidian as your books vault)",
+                                                 S["vault_dir"])
+                            _gd = gdrive_books()
+                            if _gd:
+                                d_gdrive = gr.Button("☁️ Use Google Drive › Obsidian Books", size="sm", elem_classes="linkbtn")
+                                d_gdrive.click(lambda: _gd, None, d_vault)
+                with gr.Column(scale=2, min_width=340):
+                    with gr.Group(elem_classes="step"):
+                        step_head(2, "Options")
+                        d_clean = gr.Checkbox(value=S.get("md_clean", True), label="✨ Polish: remove page headers and "
+                                              "numbers, and move copyright, contents, index and adverts to a “Left out” note")
+                        d_layout = gr.Radio(LAYOUTS, value=S.get("md_layout", "sections"), label="Split the book into",
+                                            elem_classes="stackradio")
+                        d_maxwords = gr.Number(value=int(S.get("md_max_words") or 0), precision=0, minimum=0,
+                                               label="Split chapters longer than this many words (0 = never)",
+                                               visible=S.get("md_layout") == "chapters")
+                        d_secauto = gr.Checkbox(value=S.get("md_section_auto", True), visible=S.get("md_layout") == "sections",
+                                                label="🪄 Auto size: one topic in each small file. Short topics stay together, "
+                                                      "long ones are cut")
+                        d_secwords = gr.Slider(500, 4000, value=int(S.get("md_section_words") or 1500), step=100,
+                                               label="Words in each small file",
+                                               visible=S.get("md_layout") == "sections" and not S.get("md_section_auto", True))
+                        d_scan = gr.Radio(list(SCAN_MODES), value=SCAN_LABEL[S["scan_mode"]], label="Scanning")
+            with gr.Column(visible=False) as d_result_col:
+                with gr.Group(elem_classes="step"):
+                    step_head("👀", "Result")
+                    with gr.Tabs():
+                        with gr.Tab("Preview"):
+                            d_preview = gr.Markdown(elem_classes="mdpreview")
+                        with gr.Tab("Full Markdown text"):
+                            d_raw = gr.Textbox(label="Full Markdown text", show_label=True, lines=14, max_lines=24,
+                                               buttons=["copy"])
+                    with gr.Row():
+                        d_file = gr.File(label="Download", interactive=False, file_count="multiple", scale=2)
+                        with gr.Column(scale=1):
+                            d_open = gr.Button("📂 Open the folder in Finder")
+                            d_to_book = gr.Button("🎧 Turn this into an audiobook")
+            with gr.Group(elem_classes="step"):
+                step_head("🔌", "Let your AI read these books", "Your AI asks for just the chapter or section it needs, so you "
+                          "use far fewer tokens. The connection runs only on this Mac, even when this app is closed.")
+                c_state = gr.Markdown(elem_classes="notecard")
+                c_add = gr.Button("🔌 Connect Claude", variant="primary", visible=False, elem_classes="big-btn")
+                with gr.Accordion("Connect another AI app", open=False):
+                    gr.Markdown("Any AI app that supports **MCP** can use your books. Copy this into its MCP settings:")
+                    c_json = gr.Textbox(label="For most AI apps", show_label=True, lines=9, max_lines=14, buttons=["copy"], interactive=False)
+                    c_line = gr.Textbox(label="For Claude Code, in Terminal", show_label=True, lines=2, buttons=["copy"], interactive=False)
+            c_add.click(connect_claude, None, [c_state, c_add])
+            demo.load(connect_view, None, [c_state, c_add, c_json, c_line], show_progress="hidden")
+            with gr.Group(elem_classes="step"):
+                step_head("📋", "Markdown list", "Several files, and very long PDFs, are converted here one by one.")
+                d_refresh, d_outs = queue_controls("markdown")
+            refreshers.append((d_refresh, d_outs))
+            d_go_event = d_go.click(convert_md_ui, [d_files, d_scan, d_dir, d_vault, d_clean, d_layout, d_maxwords,
+                                                    d_secauto, d_secwords], [d_preview, d_raw, d_file, d_note, d_result_col])
+            d_clean.change(lambda v: E.save_settings(md_clean=bool(v)), d_clean, None)
+            d_secwords.release(lambda v: E.save_settings(md_section_words=max(300, int(v or 1500))), d_secwords, None)
+            d_maxwords.change(lambda v: E.save_settings(md_max_words=int(v or 0)), d_maxwords, None)
+            for changed in (d_layout, d_secauto):
+                changed.change(layout_view, [d_layout, d_secauto], [d_maxwords, d_secauto, d_secwords, d_dir_row, d_vault_col],
+                               show_progress="hidden")
+            d_secauto.input(lambda v: E.save_settings(md_section_auto=bool(v)), d_secauto, None)
+            d_open.click(lambda: _last_folder.get("md") and subprocess.run(["open", _last_folder["md"]]) and None)
+
         # ---------------------------------------------------------- one book
         with gr.Tab("📖 One book", id="one"):
             s_original = gr.State("")
             s_before = gr.State(None)
+            page_head("One book → audiobook", "Check the text, pick a voice, and get a folder of MP3 chapters with a cover.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=440):
                     with gr.Group(elem_classes="step"):
-                        step_head(1, "Add your book", "A book or document (EPUB, PDF, Word, RTF, TXT…) or photos / "
+                        step_head(1, "Add your book", "An ebook, PDF or document (EPUB, Kindle, PDF, Word, TXT…) or photos / "
                                   "scans of pages – English or తెలుగు. Several photos are read in name order as one book.")
                         s_files = gr.File(label="Drag files here, or click to choose", file_count="multiple",
                                           file_types=ALL_TYPES, type="filepath", height=130)
@@ -1919,14 +2100,13 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                                 s_find = gr.Textbox(label="Find", placeholder="e.g. a word the scan misread", scale=1)
                                 s_repl = gr.Textbox(label="Replace with", placeholder="the right word", scale=1)
                             with gr.Row():
-                                s_find_count = gr.Button("🔢 Count")
                                 s_replace = gr.Button("🔁 Replace all", variant="primary")
-                                s_replace_undo = gr.Button("↩️ Undo replace")
+                                s_replace_undo = gr.Button("↩️ Undo replace", visible=False)
                             s_find_note = gr.Markdown()
                         s_text = gr.Textbox(label="Text to read aloud", show_label=True, lines=16, max_lines=28, buttons=["copy"],
                                             placeholder="Your book's text will appear here… (or type English / తెలుగు here)")
                         s_words = gr.Markdown(words_info(""), elem_classes="wordsline")
-                        with gr.Row(elem_classes="toolbar", equal_height=True):
+                        with gr.Row(elem_classes="toolbar", equal_height=True, visible=False) as s_tools:
                             s_chapters_btn = gr.Button("📑 Show chapters", size="sm", min_width=60)
                             s_save_text = gr.Button("💾 Save text", size="sm", min_width=60)
                             s_clear = gr.Button("🧹 Start over", size="sm", min_width=60)
@@ -1951,26 +2131,27 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                                                  label="A separate MP3 for each chapter (best for audiobook apps)")
                         s_make = gr.Button("📚 Make audiobook now", variant="primary", elem_classes="big-btn")
                         with gr.Row():
-                            s_bg = gr.Button("🕒 Make in the background", size="sm", min_width=60, scale=3)
-                            s_stop = gr.Button("⏹ Stop", variant="stop", size="sm", min_width=60, scale=2)
+                            s_bg = gr.Button("🕒 Make it in the background", size="sm", min_width=60, scale=3)
+                            s_stop = gr.Button("⏹ Stop", variant="stop", size="sm", min_width=60, scale=2, visible=False)
                         s_status = gr.Markdown(elem_classes="notecard")
                         s_audio = gr.Audio(label="Your audiobook", type="filepath", visible=False)
-                        with gr.Row():
-                            s_show = gr.Button("📂 Show the book folder", visible=False, size="sm", min_width=60)
-                            s_all_audio = gr.Button("📂 All my audiobooks", size="sm", min_width=60)
+                        s_show = gr.Button("📂 Show the book folder", visible=False, size="sm", min_width=60)
             fresh_outs = [s_author, s_cover, s_note, s_files, s_tool_note, s_before, s_find_note, s_clean_html]
             s_files.upload(load_single, s_files,
                            [s_text, s_title, s_author, s_cover, s_note, s_lang, s_original, s_clean_report, s_clean_html,
                             s_tool_note, s_before])
             s_lang.change(show_voices, s_lang, [s_en, s_te])
             for c in (s_text, s_lang, s_speed):
-                c.change(words_info, [s_text, s_lang, s_speed], s_words, show_progress="hidden")
+                c.change(lambda t, l, sp: (words_info(t, l, sp), gr.update(visible=bool((t or "").strip()))),
+                         [s_text, s_lang, s_speed], [s_words, s_tools], show_progress="hidden")
             s_clean_opts.change(lambda v: E.save_settings(clean_audio=v), s_clean_opts, None)
             s_clean_prev.click(clean_preview, [s_original, s_text, s_clean_opts, s_lang], [s_clean_report, s_clean_html])
             s_clean_go.click(clean_apply, [s_original, s_text, s_clean_opts, s_lang],
                              [s_text, s_original, s_clean_report, s_clean_html])
             s_clean_undo.click(clean_undo, [s_original, s_text], [s_text, s_clean_report, s_clean_html])
-            s_find_count.click(find_count, [s_text, s_find], s_find_note)
+            s_find.change(lambda t, f: find_count(t, f) if len(f or "") > 1 else "", [s_text, s_find], s_find_note,
+                          show_progress="hidden", trigger_mode="always_last")   # counts while you type
+            s_before.change(lambda b: gr.update(visible=b is not None), s_before, s_replace_undo, show_progress="hidden")
             s_replace.click(replace_all, [s_text, s_find, s_repl, s_original], [s_text, s_original, s_before, s_find_note])
             s_replace_undo.click(replace_undo, [s_before, s_text], [s_text, s_original, s_before, s_find_note])
             s_chapters_btn.click(show_chapters, [s_text, s_title, s_chapters], s_tool_note)
@@ -1984,15 +2165,30 @@ with gr.Blocks(title=B.APP_NAME) as demo:
             s_chsamples_btn.click(make_samples, [s_text, s_lang, s_en, s_te, s_speed], s_chs)
             s_chapters.change(lambda v: E.save_settings(chapters=v), s_chapters, None)
             s_make.click(make_single, [s_text, s_title, s_author, s_cover, s_lang, s_en, s_te, s_speed],
-                         [s_audio, s_status, s_show])
+                         [s_audio, s_status, s_show, s_stop]).then(lambda: gr.update(visible=_single["busy"]), None, s_stop,
+                                                                   show_progress="hidden")
             s_bg.click(queue_single, [s_text, s_title, s_author, s_cover, s_lang, s_en, s_te, s_speed], s_status)
             s_stop.click(stop_single, None, s_status)
             s_show.click(lambda: open_existing(_last_folder["path"], "That book folder was deleted or moved."))
-            s_all_audio.click(lambda: open_in_finder(S["audio_dir"]))
+
+            def to_book(md, files):
+                if not (md or "").strip():
+                    raise gr.Error("Convert a file first.")
+                lang = detect_lang(md)
+                if _last_folder.get("ebook") and EBOOK_MARK not in md:   # so its chapters and footnotes are handled as a book's own
+                    md = f"{EBOOK_MARK}\n\n{md}"
+                text, rep, _ = C.clean(md, "audiobook", S.get("clean_audio"))
+                first = (files or [None])[0]
+                name = Path(_last_folder.get("md") or first or "").name if (first or _last_folder.get("md")) else ""
+                return (for_screen(text).replace(EBOOK_MARK, "").lstrip(), md, C.summary(rep, lang), name.replace(".md", ""), lang, gr.Tabs(selected="one"),
+                        _last_folder.get("author") or "",
+                        *fresh_book(f"✅ **From Books → Markdown** · about {len(md.split()):,} words")[1:])
+
+            d_to_book.click(to_book, [d_raw, d_file], [s_text, s_original, s_clean_report, s_title, s_lang, tabs] + fresh_outs)
 
         # ------------------------------------------------------- instant read
         with gr.Tab("⚡ Instant read", id="instant") as i_tab:
-            page_head("⚡ Instant read", "Paste any text – <b>తెలుగు</b> or English – and hear it at once. "
+            page_head("Instant read", "Paste any text – <b>తెలుగు</b> or English – and hear it at once. "
                       "Nothing is saved.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=380):
@@ -2049,12 +2245,12 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # -------------------------------------------------------- many books
         with gr.Tab("📚 Many books", id="many"):
-            page_head("📚 Many books at once", "Each file becomes its <b>own audiobook</b>, one after another – "
+            page_head("Many books at once", "Each file becomes its <b>own audiobook</b>, one after another – "
                       "English and Telugu can be mixed.")
             with gr.Row(equal_height=False):
                 with gr.Column(scale=3, min_width=420):
                     with gr.Group(elem_classes="step"):
-                        step_head(1, "Add books", "EPUB, PDF, Word, RTF, ODT, HTML, TXT or Markdown – one file per book.")
+                        step_head(1, "Add books", "EPUB, Kindle, FB2, PDF, Word, web pages, text and more – one file per book.")
                         m_files = gr.File(label="Drag book files here, or click to choose", file_count="multiple",
                                           file_types=BOOK_TYPES, type="filepath", height=190)
                 with gr.Column(scale=2, min_width=340):
@@ -2063,8 +2259,8 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                         m_lang = gr.Radio(LANG_CHOICES_AUTO, value="auto", label="Language of these books")
                         m_en, m_te, m_speed = voice_controls("auto", stacked=True)
                         with gr.Row():
-                            m_sample_btn = gr.Button("🔊 English voice", min_width=60)
-                            m_sample_te = gr.Button("🔊 Telugu voice", min_width=60)
+                            m_sample_btn = gr.Button("🔊 English voice", size="sm", min_width=60)
+                            m_sample_te = gr.Button("🔊 Telugu voice", size="sm", min_width=60)
                         m_sample = gr.Audio(label="Voice sample", type="numpy", autoplay=True, visible=False)
             m_add = gr.Button("➕ Add these books to the list", variant="primary", elem_classes="big-btn")
             with gr.Group(elem_classes="step"):
@@ -2080,86 +2276,16 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 gr.Info(f"Added {len(files)} book(s).")
                 return (None,) + m_refresh()
 
-            m_lang.change(show_voices, m_lang, [m_en, m_te])
+            m_lang.change(lambda l: show_voices(l) * 2, m_lang, [m_en, m_te, m_sample_btn, m_sample_te], show_progress="hidden")
             m_sample_btn.click(lambda e, sp: gr.update(value=E.preview("en", e, sp), visible=True), [m_en, m_speed],
                                m_sample)
             m_sample_te.click(lambda t, sp: gr.update(value=E.preview("te", t, sp), visible=True), [m_te, m_speed],
                               m_sample)
-            m_add.click(add_books, [m_files, m_lang, m_en, m_te, m_speed], [m_files] + m_outs)
-
-        # ---------------------------------------------------------- markdown
-        with gr.Tab("📝 PDF → Markdown", id="md"):
-            page_head("📝 PDFs and documents → tidy study notes", "Headings, lists, tables and scanned pages (English and "
-                      "Telugu) become clean Markdown – split into small, searchable files for AI study tools and Obsidian.")
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=3, min_width=420):
-                    with gr.Group(elem_classes="step"):
-                        step_head(1, "Add files")
-                        d_files = gr.File(label="Drag PDFs or documents here", file_count="multiple",
-                                          file_types=ALL_TYPES, type="filepath", height=150)
-                        d_go = gr.Button("📝 Convert to Markdown", variant="primary", elem_classes="big-btn")
-                        d_note = gr.Markdown(elem_classes="notecard")
-                with gr.Column(scale=2, min_width=340):
-                    with gr.Group(elem_classes="step"):
-                        step_head(2, "Options")
-                        d_clean = gr.Checkbox(value=S.get("md_clean", True), label="✨ Clean up clutter (study style: "
-                                              "footnotes kept as proper notes, page numbers kept as hidden markers)")
-                        d_layout = gr.Radio(LAYOUTS, value=S.get("md_layout", "chapters"), label="Split the book into",
-                                            elem_classes="stackradio")
-                        d_maxwords = gr.Number(value=int(S.get("md_max_words") or 0), precision=0, minimum=0,
-                                               label="Split chapters longer than this many words (0 = never)",
-                                               visible=S.get("md_layout") == "chapters")
-                        d_secwords = gr.Slider(500, 4000, value=int(S.get("md_section_words") or 1500), step=100,
-                                               label="Words in each small file", visible=S.get("md_layout") == "sections")
-                        d_scan = gr.Radio(list(SCAN_MODES), value=SCAN_LABEL[S["scan_mode"]], label="Scanning")
-            with gr.Group(elem_classes="step"):
-                d_dir, d_dir_row = folder_row("Save Markdown files to", S["md_dir"], visible=S.get("md_layout") != "sections",
-                                              with_row=True)
-                with gr.Column(visible=S.get("md_layout") == "sections") as d_vault_col:
-                    d_vault = folder_row("Save study books to (open this folder in Obsidian as your books vault)",
-                                         S["vault_dir"])
-                    _gd = gdrive_books()
-                    if _gd:
-                        d_gdrive = gr.Button("☁️ Use Google Drive › Obsidian Books", size="sm", elem_classes="linkbtn")
-                        d_gdrive.click(lambda: _gd, None, d_vault)
-            with gr.Column(visible=False) as d_result_col:
-                with gr.Group(elem_classes="step"):
-                    step_head("👀", "Result")
-                    with gr.Tabs():
-                        with gr.Tab("Preview"):
-                            d_preview = gr.Markdown(elem_classes="mdpreview")
-                        with gr.Tab("Full Markdown text"):
-                            d_raw = gr.Textbox(label="Full Markdown text", show_label=True, lines=14, max_lines=24,
-                                               buttons=["copy"])
-                    with gr.Row():
-                        d_file = gr.File(label="Download", interactive=False, file_count="multiple", scale=2)
-                        with gr.Column(scale=1):
-                            d_open = gr.Button("📂 Open the folder in Finder")
-                            d_to_book = gr.Button("🎧 Turn this into an audiobook")
-            with gr.Group(elem_classes="step"):
-                step_head("📋", "Markdown list", "Several files, and very long PDFs, are converted here one by one.")
-                d_refresh, d_outs = queue_controls("markdown")
-            refreshers.append((d_refresh, d_outs))
-            d_go_event = d_go.click(convert_md_ui, [d_files, d_scan, d_dir, d_vault, d_clean, d_layout, d_maxwords,
-                                                    d_secwords], [d_preview, d_raw, d_file, d_note, d_result_col])
-            d_layout.change(layout_view, d_layout, [d_maxwords, d_secwords, d_dir_row, d_vault_col], show_progress="hidden")
-            d_open.click(lambda: _last_folder.get("md") and subprocess.run(["open", _last_folder["md"]]) and None)
-
-            def to_book(md, files):
-                if not (md or "").strip():
-                    raise gr.Error("Convert a file first.")
-                lang = detect_lang(md)
-                text, rep, _ = C.clean(md, "audiobook", S.get("clean_audio"))
-                first = (files or [None])[0]
-                name = Path(_last_folder.get("md") or first or "").name if (first or _last_folder.get("md")) else ""
-                return (text, md, C.summary(rep, lang), name.replace(".md", ""), lang, gr.Tabs(selected="one")) + \
-                    fresh_book(f"✅ **From PDF → Markdown** · about {len(md.split()):,} words")
-
-            d_to_book.click(to_book, [d_raw, d_file], [s_text, s_original, s_clean_report, s_title, s_lang, tabs] + fresh_outs)
+            m_add.click(add_books, [m_files, m_lang, m_en, m_te, m_speed], [m_files] + m_outs, show_progress="hidden")
 
         # ------------------------------------------------------- auto folder
         with gr.Tab("📂 Auto folder", id="auto"):
-            page_head("📂 Auto folder – drop files in, get results out", "Copy PDFs, books or documents into the "
+            page_head("Auto folder – drop files in, get results out", "Copy PDFs, books or documents into the "
                       "<b>watched folder</b>; results appear by themselves and the originals move to its <b>Done</b> folder.")
             a_state = gr.Markdown(elem_classes="notecard")
             with gr.Row(equal_height=False):
@@ -2200,7 +2326,7 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
             def style_note():
                 name = dict((v, k.split(" – ")[0]) for k, v in LAYOUTS).get(S.get("md_layout"), "")
-                return f"Markdown style: **{name}** – change it on the *PDF → Markdown* screen."
+                return f"Markdown style: **{name}** – change it on the *Books → Markdown* screen."
 
             def save_watch(on, bg, notify, fin, fout, make, lang, en, te, speed):
                 if Path(fin).expanduser().resolve() == Path(fout).expanduser().resolve():
@@ -2229,34 +2355,34 @@ with gr.Blocks(title=B.APP_NAME) as demo:
 
         # ---------------------------------------------------------- my files
         with gr.Tab("🎧 My files", id="files") as f_tab:
-            page_head("🎧 Everything you've made")
-            f_summary = gr.Markdown(elem_classes="notecard")
+            page_head("Everything you've made")
+            with gr.Row(elem_classes="qbar foldersbar"):
+                f_summary = gr.Markdown(elem_classes="qsel")
+                f_open_v = gr.Button("📂 Study books", size="sm")
+                f_open_a = gr.Button("📂 Audiobooks", size="sm")
+                f_open_m = gr.Button("📂 Markdown", size="sm")
+                f_open_w = gr.Button("📂 Auto-folder results", size="sm")
+                f_refresh = gr.Button("🔄 Refresh", size="sm")
             with gr.Row(equal_height=False):
                 with gr.Column(min_width=380):
                     with gr.Group(elem_classes="step"):
                         step_head("🎧", "Audiobooks & recordings")
                         f_audio_pick = gr.Dropdown(label="Choose one to play")
                         f_audio = gr.Audio(type="filepath", label="Play", visible=False)
-                        with gr.Row():
-                            f_show_a = gr.Button("📂 Show in Finder", min_width=60)
-                            f_open_a = gr.Button("📂 Audiobook folder", min_width=60)
+                        f_show_a = gr.Button("📂 Show in Finder", size="sm", min_width=60)
                 with gr.Column(min_width=380):
                     with gr.Group(elem_classes="step"):
                         step_head("📝", "Markdown files")
                         f_md_pick = gr.Dropdown(label="Choose one to read")
                         with gr.Row():
-                            f_open_md = gr.Button("📝 Open", min_width=60)
-                            f_show_m = gr.Button("📂 Show in Finder", min_width=60)
-                        with gr.Row():
-                            f_md_to_book = gr.Button("🎧 Make audiobook", min_width=60)
-                            f_open_m = gr.Button("📂 Markdown folder", min_width=60)
+                            f_open_md = gr.Button("📝 Open", size="sm", min_width=60)
+                            f_show_m = gr.Button("📂 Show in Finder", size="sm", min_width=60)
+                            f_md_to_book = gr.Button("🎧 Make audiobook", size="sm", min_width=60)
             with gr.Group(elem_classes="step"):
                 step_head("👀", "Markdown preview")
                 f_md = gr.Markdown(elem_classes="mdpreview")
-            with gr.Group(elem_classes="step"):
-                step_head("🗑️", "Free up space",
-                          "Copied some audiobooks to your phone? Tick them here and delete them from your Mac. "
-                          "Only your Audiobooks folder is listed.")
+            with gr.Accordion("🗑️ Free up space – delete audiobooks you've copied to your phone", open=False):
+                gr.Markdown("Tick the ones to delete from your Mac. Only your Audiobooks folder is listed.", elem_classes="hint")
                 f_del_pick = gr.CheckboxGroup(label="Your audiobooks – newest first", elem_id="delpick")
                 with gr.Row(elem_classes="qbar"):
                     f_del_all = gr.Button("☑️ Select all", size="sm", min_width=60)
@@ -2270,9 +2396,6 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                         f_del_no = gr.Button("No, keep them", variant="secondary")
                 f_del_note = gr.Markdown(elem_classes="notecard")
                 f_del_state = gr.State({})
-            with gr.Row():
-                f_refresh = gr.Button("🔄 Refresh the lists")
-                f_open_w = gr.Button("📂 Auto-folder results")
             my_files_outs = [f_audio_pick, f_md_pick, f_summary, f_del_pick, f_del_note]
             f_tab.select(refresh_my_files, None, my_files_outs)
             f_refresh.click(refresh_my_files, None, my_files_outs)
@@ -2298,11 +2421,12 @@ with gr.Blocks(title=B.APP_NAME) as demo:
             f_md_to_book.click(md_file_to_book, f_md_pick,
                                [s_text, s_original, s_clean_report, s_title, s_lang, tabs] + fresh_outs)
             f_open_m.click(lambda: open_in_finder(S["md_dir"]))
+            f_open_v.click(lambda: open_in_finder(S["vault_dir"]))
             f_open_w.click(lambda: open_in_finder(S["watch_out"]))
 
         # ---------------------------------------------------------- settings
         with gr.Tab("⚙️ Settings", id="settings"):
-            page_head("⚙️ Settings", "Used everywhere in the app – press <b>Save settings</b> at the bottom "
+            page_head("Settings", "Used everywhere in the app – press <b>Save settings</b> at the bottom "
                       "when you're done.")
             with gr.Group(elem_classes="step"):
                 step_head("📁", "Where things are saved")
@@ -2332,18 +2456,6 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                                                  value=S.get("clean_study") or C.DEFAULTS["study"],
                                                  label="For study Markdown, tidy")
             with gr.Group(elem_classes="step"):
-                step_head("📝", "Study Markdown")
-                g_md_clean = gr.Checkbox(value=S.get("md_clean", True), label="Clean up Markdown (study style)")
-                g_md_layout = gr.Radio(LAYOUTS, value=S.get("md_layout", "chapters"), label="Split books into",
-                                       elem_classes="stackradio")
-                g_md_max = gr.Number(value=int(S.get("md_max_words") or 0), precision=0, minimum=0,
-                                     label="Split chapters longer than this many words (0 = never)",
-                                     visible=S.get("md_layout") == "chapters")
-                g_secwords = gr.Slider(500, 4000, value=int(S.get("md_section_words") or 1500), step=100,
-                                       label="Words in each small file", visible=S.get("md_layout") == "sections")
-                g_md_layout.change(lambda l: (gr.update(visible=l == "chapters"), gr.update(visible=l == "sections")),
-                                   g_md_layout, [g_md_max, g_secwords], show_progress="hidden")
-            with gr.Group(elem_classes="step"):
                 step_head("🔍", "Reading PDFs and scans")
                 g_scan = gr.Radio(list(SCAN_MODES), value=SCAN_LABEL[S["scan_mode"]], label="Scanning")
                 g_pdf = gr.Radio(list(PDF_ENGINES), value=PDF_ENGINE_LABEL.get(S.get("pdf_engine", "standard")),
@@ -2365,6 +2477,14 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 gr.Markdown("4. Download the scanner (about 1.8 GB, only once). The app keeps working meanwhile.")
                 scan_status = gr.Markdown()
                 scan_get = gr.Button("⬇️ Download the Telugu scanner", variant="primary")
+            with gr.Accordion("🎨 Dark mode and colours", open=False):
+                g_mode = gr.Radio([("🌙 Dark", "dark"), ("☀️ Light", "light"), ("🖥 Same as my Mac", "system")],
+                                  value=S.get("mode", "dark"), label="Dark or light")
+                g_mode.change(set_mode, g_mode, None, show_progress="hidden", js="""(v) => {document.body.classList.toggle('dark',
+                              v === 'dark' || (v === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)); return v}""")
+                g_look = gr.Radio([(f"New colours with every big update (this one: {look.for_version(B.VERSION)})", look.AUTO)] +
+                                  [(n, n) for n in look.SETS], value=S.get("look", look.AUTO), label="Colours of this window")
+                g_look.change(lambda v: (E.save_settings(look=v), colours())[1], g_look, look_css, show_progress="hidden")
             with gr.Accordion("🖼 Your logo", open=False):
                 gr.Markdown("Add a picture (PNG, JPG or HEIC – a square one looks best). It's used at the top of this "
                             "window and as the app icon in your Dock, Launchpad and Applications.")
@@ -2454,45 +2574,30 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                                "folder in <b>Settings</b>.", duration=None)
             demo.load(folder_warning)
 
-            def save_all(audio, md, vault, q, pause, chapters, fmt, en, te, speed, scan, awake, autoclean, c_audio, c_study,
-                         md_clean, md_layout, md_max, sec_words, pdf):
+            def save_all(audio, md, vault, q, pause, chapters, fmt, en, te, speed, scan, awake, autoclean, c_audio, c_study, pdf):
                 save_settings(audio_dir=audio, md_dir=md, vault_dir=vault, bitrate=int(q), pause=float(pause),
                               chapters=chapters, audio_format=fmt, en_voice=en, te_voice=te, speed=float(speed),
                               scan_mode=SCAN_MODES[scan], keep_awake=awake, auto_clean=autoclean, clean_audio=c_audio,
-                              clean_study=c_study, md_clean=md_clean, md_layout=md_layout, md_max_words=int(md_max or 0),
-                              md_section_words=int(sec_words or 1500), pdf_engine=PDF_ENGINES.get(pdf, "standard"))
+                              clean_study=c_study, pdf_engine=PDF_ENGINES.get(pdf, "standard"))
                 gr.Info("Settings saved.")
                 folder_warning()
-                sec = md_layout == "sections"
-                return (chapters, scan, c_audio, md_clean, md_layout,
-                        gr.update(value=int(md_max or 0), visible=md_layout == "chapters"), S["md_dir"], S["vault_dir"],
-                        gr.update(value=int(sec_words or 1500), visible=sec), gr.update(visible=not sec),
-                        gr.update(visible=sec), style_note())
+                return chapters, scan, c_audio, S["md_dir"], S["vault_dir"]
 
             g_save.click(save_all, [g_audio, g_md, g_vault, g_quality, g_pause, g_chapters, g_format, g_en, g_te, g_speed,
-                                    g_scan, g_awake, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_layout,
-                                    g_md_max, g_secwords, g_pdf],
-                         [s_chapters, d_scan, s_clean_opts, d_clean, d_layout, d_maxwords, d_dir, d_vault, d_secwords,
-                          d_dir_row, d_vault_col, a_style])
-            d_go_event.then(lambda: (S["md_dir"], S["vault_dir"], S["md_layout"], S["md_section_words"]), None,
-                            [g_md, g_vault, g_md_layout, g_secwords], show_progress="hidden")
+                                    g_scan, g_awake, g_autoclean, g_clean_audio, g_clean_study, g_pdf],
+                         [s_chapters, d_scan, s_clean_opts, d_dir, d_vault])
+            d_go_event.then(lambda: (S["md_dir"], S["vault_dir"]), None, [g_md, g_vault], show_progress="hidden")
 
         # -------------------------------------------------------------- help
         with gr.Tab("❓ Help", id="help"):
-            page_head("❓ Quick answers")
+            page_head("Quick answers")
             gr.HTML('<div class="helpgrid">' + "".join(
                 f'<div class="helpcard"><h4><span>{icon}</span>{title}</h4><p>{body}</p></div>'
                 for icon, title, body in HELP) + "</div>", padding=False)
 
     with gr.Row(elem_id="footer"):
-        ft_audio = gr.Button("📂 Audiobooks folder", size="sm")
-        ft_md = gr.Button("📂 Markdown folder", size="sm")
-        ft_vault = gr.Button("📂 Study books", size="sm")
-        quit_btn = gr.Button("⏻ Quit AK Book Works", variant="stop", size="sm")
+        quit_btn = gr.Button("⏻ Quit AK Book Works", size="sm")
     quit_note = gr.Markdown()
-    ft_audio.click(lambda: open_in_finder(S["audio_dir"]))
-    ft_md.click(lambda: open_in_finder(S["md_dir"]))
-    ft_vault.click(lambda: open_in_finder(S["vault_dir"]))
     quit_btn.click(quit_app, None, quit_note)
     with gr.Accordion(f"{B.APP_NAME} · version {B.VERSION} · what's new", open=False):
         gr.Markdown((B.APP_DIR / "CHANGELOG.md").read_text(encoding="utf-8"))
@@ -2518,23 +2623,21 @@ with gr.Blocks(title=B.APP_NAME) as demo:
                 S["en_voice"], S["te_voice"], S["speed"], S["en_voice"], S["te_voice"], S["speed"],
                 S.get("audio_format", "mp3"), S.get("auto_clean", True),
                 S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("clean_study") or C.DEFAULTS["study"],
-                S.get("md_clean", True), S.get("md_layout", "chapters"), int(S.get("md_max_words") or 0),
-                S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("md_clean", True), S.get("md_layout", "chapters"),
+                S.get("clean_audio") or C.DEFAULTS["audiobook"], S.get("md_clean", True), S.get("md_layout", "sections"),
                 int(S.get("md_max_words") or 0), PDF_ENGINE_LABEL.get(S.get("pdf_engine", "standard")),
-                S["vault_dir"], S["vault_dir"], int(S.get("md_section_words") or 1500),
-                int(S.get("md_section_words") or 1500), S.get("bg_watch", False) and autosync.is_on(),
+                S["vault_dir"], S["vault_dir"], S.get("md_section_auto", True), int(S.get("md_section_words") or 1500), S.get("bg_watch", False) and autosync.is_on(),
                 S.get("notify", True)]
 
     demo.load(current_settings, None,
               [a_on, a_in, a_out, a_make, a_lang, a_en, a_te, a_speed, g_audio, g_md, g_quality, g_pause, g_chapters,
                g_en, g_te, g_speed, g_scan, g_awake, s_chapters, d_scan, d_dir,
                s_en, s_te, s_speed, m_en, m_te, m_speed,
-               g_format, g_autoclean, g_clean_audio, g_clean_study, g_md_clean, g_md_layout, g_md_max,
-               s_clean_opts, d_clean, d_layout, d_maxwords, g_pdf, g_vault, d_vault, g_secwords, d_secwords, a_bg,
+               g_format, g_autoclean, g_clean_audio, g_clean_study,
+               s_clean_opts, d_clean, d_layout, d_maxwords, g_pdf, g_vault, d_vault, d_secauto, d_secwords, a_bg,
                a_notify])
 
     timer = gr.Timer(3)
-    all_outs = [o for _, outs in refreshers for o in outs] + [a_log, status_btn]
+    all_outs = [o for _, outs in refreshers for o in outs] + [a_log, status_btn, s_stop]
 
     def tick():
         vals = []
@@ -2543,6 +2646,7 @@ with gr.Blocks(title=B.APP_NAME) as demo:
             vals.extend(r if isinstance(r, tuple) else [r])
         vals.append("\n\n".join(E.activity) or "_Nothing yet._")
         vals.append(status_text())
+        vals.append(gr.update(visible=_single["busy"]))
         return vals
 
     timer.tick(tick, None, all_outs, show_progress="hidden")
@@ -2590,7 +2694,9 @@ class LocalOnly:
         path, query = scope.get("path", ""), parse_qs(scope.get("query_string", b"").decode("latin-1"))
         if path == "/" and secrets.compare_digest(query.get("key", [""])[0].encode(), KEY.encode()):
             cookie = f"akbw{port}={KEY}; Path=/; HttpOnly; SameSite=Strict"
-            await self._answer(scope, send, 303, "", [(b"location", b"/"), (b"set-cookie", cookie.encode())])
+            mode = S.get("mode")   # dark or light; anything else follows the Mac
+            place = f"/?__theme={mode}" if mode in ("dark", "light") else "/"
+            await self._answer(scope, send, 303, "", [(b"location", place.encode()), (b"set-cookie", cookie.encode())])
             return
         if path == "/gradio_api/startup-events":  # Gradio checks this by itself while starting
             await self.app(scope, receive, send)
@@ -2617,8 +2723,8 @@ def launch(port=7860, browser=False, block=True):
     return demo.queue(default_concurrency_limit=4).launch(
         app_kwargs={"middleware": [Middleware(LocalOnly)]},
         server_name="127.0.0.1", server_port=port, prevent_thread_lock=not block,
-        allowed_paths=[S["audio_dir"], S["md_dir"], S["watch_in"], S["watch_out"], str(Path.home()), str(INSTANT_DIR)],
-        inbrowser=False, theme=THEME, css=CSS, head=INSTANT_JS, footer_links=[], show_error=True, quiet=True,
+        allowed_paths=[*(S[k] for k in E.FOLDER_KEYS), str(INSTANT_DIR)],
+        inbrowser=False, theme=THEME, css=look.css(look.chosen(B.VERSION, S.get("look")), B.VERSION) + CSS, head=INSTANT_JS, footer_links=[], show_error=True, quiet=True,
     )
 
 

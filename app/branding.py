@@ -3,8 +3,12 @@ import base64
 import io
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
+
+import look
 
 APP_NAME = "AK Book Works"
 APP_DIR = Path(__file__).resolve().parent
@@ -18,7 +22,8 @@ _WHERE = ROOT / "installed_app.txt"  # written by install.sh
 INSTALLED_APP = Path(_WHERE.read_text(encoding="utf-8").strip() if _WHERE.exists() else f"/Applications/{APP_NAME}.app")
 
 
-LOGO_STYLE = "built-in 2"   # change this when the built-in logo is redrawn, so older copies of it are replaced
+_COLOURS = look.for_version(VERSION)
+LOGO_STYLE = f"built-in 4 {_COLOURS}"   # a new name redraws the built-in logo (never a person's own picture)
 _MARK = BRAND / "logo-style.txt"   # "built-in N", or "custom" once a person picks their own picture
 # 8×8 thumbnail of the built-in logo used up to 1.6 (to tell it apart from a person's own picture)
 _OLD_BUILT_IN = bytes.fromhex(
@@ -50,29 +55,6 @@ def make_default_logo(out=None):
     def mix(a, b, t):
         return tuple(int(a[c] + (b[c] - a[c]) * t) for c in range(len(a)))
 
-    def vgrad(top, bottom, y0=0, y1=1024):  # vertical gradient over the whole canvas
-        g = Image.new("RGBA", (S2, S2))
-        gd = ImageDraw.Draw(g)
-        for y in range(S2):
-            t = min(max((y / k - y0) / max(y1 - y0, 1), 0), 1)
-            gd.line([(0, y), (S2, y)], fill=mix(top, bottom, t))
-        return g
-
-    def hgrad(left, right, x0, x1):
-        g = Image.new("RGBA", (S2, S2))
-        gd = ImageDraw.Draw(g)
-        for x in range(S2):
-            t = min(max((x / k - x0) / max(x1 - x0, 1), 0), 1)
-            gd.line([(x, 0), (x, S2)], fill=mix(left, right, t))
-        return g
-
-    def glow(box, color, alpha, blur):
-        m = Image.new("L", (S2, S2), 0)
-        ImageDraw.Draw(m).ellipse([*P(*box[:2]), *P(*box[2:])], fill=alpha)
-        layer = Image.new("RGBA", (S2, S2), color + (0,))
-        layer.putalpha(m.filter(ImageFilter.GaussianBlur(blur * k)))
-        return layer
-
     def shape(draw_fn):
         m = Image.new("L", (S2, S2), 0)
         draw_fn(ImageDraw.Draw(m))
@@ -91,42 +73,31 @@ def make_default_logo(out=None):
                          (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]))
         return pts
 
-    # ---- the tile: deep indigo to violet, a cool glow at the top and warm light behind the book
+    # ---- the tile: one flat, matte colour from this version's set
     tile = shape(lambda d: d.rounded_rectangle([*P(100, 100), *P(924, 924)], radius=186 * k, fill=255))
-    bg = Image.new("RGBA", (S2, S2))
-    bd = ImageDraw.Draw(bg)
-    a, b = (16, 19, 62), (80, 46, 186)
-    for i in range(S2 * 2):
-        bd.line([(i, 0), (0, i)], fill=mix(a, b, min(i / (S2 * 2), 1)) + (255,), width=2)
-    bg = Image.alpha_composite(bg, glow((40, 0, 700, 500), (112, 104, 255), 70, 150))
-    bg = Image.alpha_composite(bg, glow((330, 400, 694, 700), (255, 190, 90), 60, 90))
-    bg = Image.alpha_composite(bg, vgrad((255, 255, 255, 20), (255, 255, 255, 0), 100, 460))  # soft light on top
+    ink, main_, _, accent = (look.rgb(c) for c in look.SETS[_COLOURS][:4])
+    bg = Image.new("RGBA", (S2, S2), main_ + (255,))
     img = Image.new("RGBA", (S2, S2), (0, 0, 0, 0))
     img.paste(bg, (0, 0), tile)
     shadow = Image.new("RGBA", (S2, S2), (0, 0, 0, 0))
-    shadow.paste((8, 6, 40, 120), (0, int(16 * k)), tile.filter(ImageFilter.GaussianBlur(30 * k)))
+    shadow.paste((*mix(ink, (0, 0, 0), .5), 80), (0, int(10 * k)), tile.filter(ImageFilter.GaussianBlur(20 * k)))
     img = Image.alpha_composite(shadow, img)
-    rim = shape(lambda d: d.rounded_rectangle([*P(102, 102), *P(922, 922)], radius=184 * k, outline=255,
-                                              width=int(3 * k)))
-    img = paint(img, (255, 255, 255, 46), rim)
 
-    # ---- the open book: a gold cover, a few page edges, then two cream pages curving up from the spine
+    # ---- the open book: a dark cover, a few page edges, then two cream pages curving up from the spine
     def page(side, dy=0, grow=0):
         sx = 1 if side == "r" else -1
         top = curve((512, 676 + dy), (512 + sx * 110, 622 + dy), (512 + sx * (262 + grow), 640 + dy))
         bot = curve((512 + sx * (262 + grow), 746 + dy + grow * .4), (512 + sx * 110, 728 + dy), (512, 782 + dy))
         return top + bot
 
-    img = Image.alpha_composite(img, glow((250, 770, 774, 846), (8, 6, 34), 130, 16))  # the book's shadow
     cover = shape(lambda d: (d.polygon(page("l", 30, 16), fill=255), d.polygon(page("r", 30, 16), fill=255)))
-    img = paint(img, vgrad((231, 146, 48, 255), (184, 98, 26, 255), 650, 830), cover)
+    img = paint(img, mix(ink, (0, 0, 0), .15) + (255,), cover)
     for dy, tone in ((20, (238, 214, 168, 255)), (10, (248, 232, 198, 255))):  # page edges
         edge = shape(lambda d, dy=dy: (d.polygon(page("l", dy, 4), fill=255), d.polygon(page("r", dy, 4), fill=255)))
         img = paint(img, tone, edge)
     for side in ("l", "r"):
         m = shape(lambda d, side=side: d.polygon(page(side), fill=255))
-        light, dark = (255, 251, 240, 255), (226, 212, 186, 255)
-        img = paint(img, hgrad(light, dark, 250, 512) if side == "l" else hgrad(dark, light, 512, 774), m)
+        img = paint(img, (247, 238, 221, 255) if side == "l" else (236, 224, 202, 255), m)
     d = ImageDraw.Draw(img)
     for off in (34, 62):  # faint lines of text on the pages
         for sx in (-1, 1):
@@ -134,16 +105,13 @@ def make_default_logo(out=None):
                    fill=(196, 170, 128, 150), width=int(5 * k))
     d.line([P(512, 676), P(512, 782)], fill=(150, 104, 52, 255), width=int(6 * k))  # spine
 
-    # ---- the sound wave: rounded bars rising from the book, gold at the foot, almost white at the top
+    # ---- the sound wave: rounded bars rising from the book, in the set's accent colour
     heights = (70, 150, 108, 228, 168, 122, 64)
     base, w, pitch = 610, 32, 52
     bars = shape(lambda d: [d.rounded_rectangle([*P(512 + (i - 3) * pitch - w / 2, base - h),
                                                  *P(512 + (i - 3) * pitch + w / 2, base)], radius=w / 2 * k, fill=255)
                             for i, h in enumerate(heights)])
-    halo = Image.new("RGBA", (S2, S2), (255, 196, 96, 0))
-    halo.putalpha(bars.filter(ImageFilter.GaussianBlur(22 * k)).point(lambda v: int(v * .55)))
-    img = Image.alpha_composite(img, halo)
-    img = paint(img, vgrad((255, 246, 222, 255), (245, 170, 62, 255), base - 230, base), bars)
+    img = paint(img, mix(accent, (255, 255, 255), .22) + (255,), bars)
 
     # ---- the AK monogram
     try:
@@ -154,10 +122,7 @@ def make_default_logo(out=None):
             font = ImageFont.truetype("/System/Library/Fonts/Avenir Next.ttc", int(196 * k), index=8)
         except Exception:
             font = ImageFont.load_default()
-    for dy, fill, blur in ((10, (6, 4, 36, 130), 12), (0, (255, 255, 255, 255), 0)):
-        t = Image.new("RGBA", (S2, S2), (0, 0, 0, 0))
-        ImageDraw.Draw(t).text(P(512, 262 + dy), "AK", font=font, fill=fill, anchor="mm")
-        img = Image.alpha_composite(img, t.filter(ImageFilter.GaussianBlur(blur * k)) if blur else t)
+    ImageDraw.Draw(img).text(P(512, 262), "AK", font=font, fill=(252, 246, 236, 255), anchor="mm")
 
     img.resize((1024, 1024), Image.LANCZOS).save(out or LOGO)
     if out is None:
@@ -228,6 +193,23 @@ def set_dock_icon():
         from AppKit import NSApplication, NSImage
         NSApplication.sharedApplication().setApplicationIconImage_(
             NSImage.alloc().initWithContentsOfFile_(str(logo_path())))
+    except Exception:
+        pass
+
+
+def set_window_mode(mode):
+    """Dark or light title bar for the app's own window ("system": the same as the Mac). Does nothing in a browser."""
+    if "webview" not in sys.modules:
+        return
+    try:
+        from AppKit import NSAppearance, NSApplication
+        name = {"dark": "NSAppearanceNameDarkAqua", "light": "NSAppearanceNameAqua"}.get(mode)
+        put = lambda: NSApplication.sharedApplication().setAppearance_(NSAppearance.appearanceNamed_(name) if name else None)
+        if threading.current_thread() is threading.main_thread():
+            put()
+        else:
+            from PyObjCTools import AppHelper
+            AppHelper.callAfter(put)
     except Exception:
         pass
 
